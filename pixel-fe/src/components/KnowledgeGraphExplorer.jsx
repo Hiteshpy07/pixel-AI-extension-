@@ -39,9 +39,12 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
   const panStartRef = useRef({ x: 0, y: 0 });
 
   // Physics Simulation Coordinates
+  const VIEWBOX_W = 900;
+  const VIEWBOX_H = 560;
   const [nodePositions, setNodePositions] = useState({});
+  const [hoveredNodeId, setHoveredNodeId] = useState(null);
   const canvasRef = useRef(null);
-  const animationFrameRef = useRef(null);
+  const canvasContainerRef = useRef(null);
 
   // Fetch graph from backend
   const fetchGraph = async () => {
@@ -63,23 +66,85 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
     fetchGraph();
   }, []);
 
-  // Initialize random & spring-like positions for nodes
+  // Compute clean, bounded force-directed coordinates inside the SVG viewBox
   const initializePhysics = (nodes = [], links = []) => {
-    const width = 800;
-    const height = 500;
+    const padX = 95;
+    const padTop = 65;
+    const padBottom = 85;
+    const cx = VIEWBOX_W / 2;
+    const cy = VIEWBOX_H / 2;
     const pos = {};
 
     nodes.forEach((n, idx) => {
-      // Place projects in center-left, screens in center, chats branching right
       const angle = (idx / Math.max(1, nodes.length)) * 2 * Math.PI;
-      const radius = n.type === "project" ? 90 : n.type === "screen" ? 180 : 260;
+      const radius = n.type === "project" ? 55 : n.type === "screen" ? 135 : 210;
       pos[n.id] = {
-        x: width / 2 + Math.cos(angle) * radius + (Math.random() - 0.5) * 40,
-        y: height / 2 + Math.sin(angle) * radius + (Math.random() - 0.5) * 40,
-        vx: 0,
-        vy: 0,
+        x: cx + Math.cos(angle) * radius,
+        y: cy + Math.sin(angle) * radius * 0.72,
       };
     });
+
+    // Run deterministic synchronous force relaxation so connected branches cluster & don't overlap
+    const iterations = 140;
+    const kRepel = 3800;
+    const springLen = 95;
+    const kAttract = 0.06;
+    const kCenter = 0.015;
+
+    for (let iter = 0; iter < iterations; iter++) {
+      const disp = {};
+      nodes.forEach((n) => {
+        disp[n.id] = { dx: 0, dy: 0 };
+      });
+
+      // Repulsion between all node pairs
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const a = nodes[i].id;
+          const b = nodes[j].id;
+          let dx = pos[a].x - pos[b].x;
+          let dy = pos[a].y - pos[b].y;
+          const distSq = dx * dx + dy * dy + 0.01;
+          const dist = Math.sqrt(distSq);
+          const force = Math.min(kRepel / distSq, 18);
+          const ux = dx / dist;
+          const uy = dy / dist;
+          disp[a].dx += ux * force;
+          disp[a].dy += uy * force;
+          disp[b].dx -= ux * force;
+          disp[b].dy -= uy * force;
+        }
+      }
+
+      // Spring attraction along edges
+      links.forEach((l) => {
+        const s = pos[l.source];
+        const t = pos[l.target];
+        if (!s || !t) return;
+        const dx = t.x - s.x;
+        const dy = t.y - s.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const targetLen = l.relation === "belongs_to_project" ? 110 : springLen;
+        const force = (dist - targetLen) * kAttract;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        disp[l.source].dx += ux * force;
+        disp[l.source].dy += uy * force;
+        disp[l.target].dx -= ux * force;
+        disp[l.target].dy -= uy * force;
+      });
+
+      // Gentle pull toward center & clamp within padded viewBox bounds
+      nodes.forEach((n) => {
+        const p = pos[n.id];
+        const d = disp[n.id];
+        d.dx += (cx - p.x) * kCenter;
+        d.dy += (cy - p.y) * kCenter;
+        p.x = Math.max(padX, Math.min(VIEWBOX_W - padX, p.x + Math.max(-12, Math.min(12, d.dx))));
+        p.y = Math.max(padTop, Math.min(VIEWBOX_H - padBottom, p.y + Math.max(-12, Math.min(12, d.dy))));
+      });
+    }
+
     setNodePositions(pos);
   };
 
@@ -121,8 +186,13 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
       if (data && data.ai_node_id) {
         // Refresh graph to show the newly sprouted branch node
         await fetchGraph();
-        // Update current chain
-        handleNodeClick({ id: data.ai_node_id, title: `AI: ${data.reply.slice(0, 30)}...`, node_type: "chat_message" });
+        // Update current chain with consistent node shape
+        handleNodeClick({
+          id: data.ai_node_id,
+          name: `AI: ${data.reply.slice(0, 30)}...`,
+          type: "chat_message",
+          content: data.reply,
+        });
       }
     } catch (err) {
       console.error("Error creating branch chat:", err);
@@ -131,26 +201,41 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
     }
   };
 
-  // Dragging / Panning on SVG canvas
+  // Dragging / Panning on SVG canvas (convert screen pixels to SVG viewBox units)
   const handleMouseDown = (e) => {
-    if (e.target.tagName === "svg" || e.target.id === "canvas-bg") {
-      setIsPanning(true);
-      panStartRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
-    }
+    if (e.button !== 0) return;
+    setIsPanning(true);
+    panStartRef.current = { x: e.clientX, y: e.clientY, origPanX: pan.x, origPanY: pan.y };
   };
 
   const handleMouseMove = (e) => {
-    if (isPanning) {
-      setPan({
-        x: e.clientX - panStartRef.current.x,
-        y: e.clientY - panStartRef.current.y,
-      });
-    }
+    if (!isPanning) return;
+    const svgEl = canvasRef.current;
+    const rect = svgEl?.getBoundingClientRect();
+    const scaleX = rect && rect.width > 0 ? VIEWBOX_W / rect.width : 1;
+    const scaleY = rect && rect.height > 0 ? VIEWBOX_H / rect.height : 1;
+    const scale = Math.max(scaleX, scaleY);
+    setPan({
+      x: panStartRef.current.origPanX + (e.clientX - panStartRef.current.x) * scale,
+      y: panStartRef.current.origPanY + (e.clientY - panStartRef.current.y) * scale,
+    });
   };
 
   const handleMouseUp = () => {
     setIsPanning(false);
   };
+
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.12 : -0.12;
+      setZoom((z) => Math.max(0.4, Math.min(2.5, Number((z + delta).toFixed(2)))));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   // Node Color Schemes
   const getNodeColor = (type) => {
@@ -168,9 +253,13 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
   const filteredNodes = graphData.nodes.filter(
     (n) => filterType === "all" || n.type === filterType
   );
+  const visibleNodeIds = new Set(filteredNodes.map((n) => n.id));
+  const filteredLinks = graphData.links.filter(
+    (l) => visibleNodeIds.has(l.source) && visibleNodeIds.has(l.target)
+  );
 
   return (
-    <div className="w-full h-full min-h-[640px] flex flex-col bg-zinc-950 border border-white/10 rounded-3xl overflow-hidden shadow-2xl relative font-sans">
+    <div className="w-full h-[calc(100vh-7.5rem)] min-h-[600px] flex flex-col bg-zinc-950 border border-white/10 rounded-3xl overflow-hidden shadow-2xl relative font-sans">
       {/* ------------------------------------------------------------- */}
       {/* TOP HEADER CONTROLS                                           */}
       {/* ------------------------------------------------------------- */}
@@ -240,13 +329,15 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
       {/* ------------------------------------------------------------- */}
       {/* MAIN GRAPH CANVAS & SIDEBAR                                   */}
       {/* ------------------------------------------------------------- */}
-      <div className="flex-1 flex relative overflow-hidden">
+      <div className="flex-1 flex relative overflow-hidden min-h-0">
         {/* SVG Interactive Canvas */}
         <div
-          className="flex-1 h-full relative cursor-grab active:cursor-grabbing select-none"
+          ref={canvasContainerRef}
+          className="flex-1 min-w-0 h-full relative cursor-grab active:cursor-grabbing select-none overflow-hidden"
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
           id="canvas-bg"
         >
           {/* Subtle Dot Matrix Background */}
@@ -269,98 +360,115 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
           ) : (
             <svg
               ref={canvasRef}
-              className="w-full h-full"
-              style={{
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                transformOrigin: "center center",
-                transition: isPanning ? "none" : "transform 0.1s ease-out",
-              }}
+              viewBox={`0 0 ${VIEWBOX_W} ${VIEWBOX_H}`}
+              preserveAspectRatio="xMidYMid meet"
+              className="w-full h-full block"
             >
-              {/* Edges / Connections */}
-              <g className="links">
-                {graphData.links.map((link) => {
-                  const src = nodePositions[link.source];
-                  const tgt = nodePositions[link.target];
-                  if (!src || !tgt) return null;
+              <g
+                transform={`translate(${VIEWBOX_W / 2 + pan.x}, ${VIEWBOX_H / 2 + pan.y}) scale(${zoom}) translate(${-VIEWBOX_W / 2}, ${-VIEWBOX_H / 2})`}
+              >
+                {/* Edges / Connections */}
+                <g className="links">
+                  {filteredLinks.map((link) => {
+                    const src = nodePositions[link.source];
+                    const tgt = nodePositions[link.target];
+                    if (!src || !tgt) return null;
 
-                  return (
-                    <line
-                      key={link.id}
-                      x1={src.x}
-                      y1={src.y}
-                      x2={tgt.x}
-                      y2={tgt.y}
-                      stroke="rgba(168, 85, 247, 0.25)"
-                      strokeWidth={link.relation === "belongs_to_project" ? 2.5 : 1.5}
-                      strokeDasharray={link.relation === "branch_from" ? "4 4" : "none"}
-                    />
-                  );
-                })}
-              </g>
+                    const isConnectedToFocus =
+                      selectedNode?.id === link.source ||
+                      selectedNode?.id === link.target ||
+                      hoveredNodeId === link.source ||
+                      hoveredNodeId === link.target;
 
-              {/* Nodes / Floating Bubbles */}
-              <g className="nodes">
-                {filteredNodes.map((n) => {
-                  const pos = nodePositions[n.id] || { x: 400, y: 250 };
-                  const color = getNodeColor(n.type);
-                  const isSelected = selectedNode?.id === n.id;
-                  const radius = n.type === "project" ? 24 : n.type === "screen" ? 18 : 13;
-
-                  return (
-                    <g
-                      key={n.id}
-                      transform={`translate(${pos.x}, ${pos.y})`}
-                      className="cursor-pointer transition-transform duration-150 hover:scale-125"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleNodeClick(n);
-                      }}
-                    >
-                      {/* Outer Glow */}
-                      <circle
-                        r={radius + (isSelected ? 8 : 4)}
-                        fill={color.glow}
-                        className={isSelected ? "animate-pulse" : ""}
+                    return (
+                      <line
+                        key={link.id}
+                        x1={src.x}
+                        y1={src.y}
+                        x2={tgt.x}
+                        y2={tgt.y}
+                        stroke={isConnectedToFocus ? "rgba(192, 132, 252, 0.7)" : "rgba(168, 85, 247, 0.28)"}
+                        strokeWidth={link.relation === "belongs_to_project" ? 2.5 : 1.5}
+                        strokeDasharray={link.relation === "branch_from" ? "4 4" : "none"}
                       />
+                    );
+                  })}
+                </g>
 
-                      {/* Main Node Circle */}
-                      <circle
-                        r={radius}
-                        fill={color.fill}
-                        stroke={isSelected ? "#ffffff" : color.stroke}
-                        strokeWidth={isSelected ? 3 : 1.5}
-                        className="shadow-xl"
-                      />
+                {/* Nodes / Floating Bubbles */}
+                <g className="nodes">
+                  {filteredNodes.map((n) => {
+                    const pos = nodePositions[n.id] || { x: VIEWBOX_W / 2, y: VIEWBOX_H / 2 };
+                    const color = getNodeColor(n.type);
+                    const isSelected = selectedNode?.id === n.id;
+                    const isHovered = hoveredNodeId === n.id;
+                    const baseRadius = n.type === "project" ? 24 : n.type === "screen" ? 18 : 13;
+                    const radius = isHovered ? baseRadius + 3 : baseRadius;
 
-                      {/* Node Label Text */}
-                      <text
-                        y={radius + 14}
-                        textAnchor="middle"
-                        fill="#e4e4e7"
-                        fontSize="10"
-                        fontWeight="600"
-                        className="pointer-events-none drop-shadow-md select-none font-sans"
+                    return (
+                      <g
+                        key={n.id}
+                        transform={`translate(${pos.x}, ${pos.y})`}
+                        className="cursor-pointer"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onMouseEnter={() => setHoveredNodeId(n.id)}
+                        onMouseLeave={() => setHoveredNodeId((prev) => (prev === n.id ? null : prev))}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleNodeClick(n);
+                        }}
                       >
-                        {n.name?.length > 18 ? `${n.name.slice(0, 18)}...` : n.name}
-                      </text>
-                    </g>
-                  );
-                })}
+                        {/* Stable Hit Target (prevents hover edge flicker) */}
+                        <circle r={baseRadius + 12} fill="transparent" />
+
+                        {/* Outer Glow */}
+                        <circle
+                          r={radius + (isSelected ? 9 : isHovered ? 7 : 4)}
+                          fill={color.glow}
+                          className={isSelected ? "animate-pulse" : ""}
+                        />
+
+                        {/* Main Node Circle */}
+                        <circle
+                          r={radius}
+                          fill={color.fill}
+                          stroke={isSelected || isHovered ? "#ffffff" : color.stroke}
+                          strokeWidth={isSelected ? 3 : isHovered ? 2.2 : 1.5}
+                        />
+
+                        {/* Node Label Text */}
+                        <text
+                          y={baseRadius + 16}
+                          textAnchor="middle"
+                          fill={isHovered || isSelected ? "#ffffff" : "#e4e4e7"}
+                          fontSize={isHovered || isSelected ? "11" : "10"}
+                          fontWeight="600"
+                          className="pointer-events-none select-none font-sans"
+                        >
+                          {n.name?.length > 20 ? `${n.name.slice(0, 20)}...` : n.name}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
               </g>
             </svg>
           )}
 
-          {/* Floating Canvas Controls (Zoom In/Out) */}
-          <div className="absolute bottom-5 left-5 flex gap-1.5 bg-zinc-900/90 border border-white/10 rounded-2xl p-1.5 backdrop-blur-md shadow-xl">
+          {/* Floating Canvas Controls (Zoom In/Out & Reset) */}
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute bottom-4 left-4 flex gap-1 bg-zinc-900/90 border border-white/10 rounded-2xl p-1.5 backdrop-blur-md shadow-xl z-10"
+          >
             <button
-              onClick={() => setZoom((z) => Math.min(2, z + 0.15))}
+              onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
               className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300 hover:text-white transition-colors"
               title="Zoom In"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
             <button
-              onClick={() => setZoom((z) => Math.max(0.5, z - 0.15))}
+              onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
               className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300 hover:text-white transition-colors"
               title="Zoom Out"
             >
@@ -369,6 +477,16 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
             <div className="px-2 py-1 text-[10px] font-mono text-zinc-400 flex items-center">
               {Math.round(zoom * 100)}%
             </div>
+            <button
+              onClick={() => {
+                setPan({ x: 0, y: 0 });
+                setZoom(1);
+              }}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-300 hover:text-white transition-colors"
+              title="Fit to View"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
@@ -376,12 +494,12 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
         {/* RIGHT DRAWER: CONTEXT & BRANCH INSPECTOR                   */}
         {/* ----------------------------------------------------------- */}
         {selectedNode && (
-          <div className="w-[380px] h-full bg-zinc-900/95 border-l border-white/10 backdrop-blur-2xl flex flex-col z-20 shadow-[-10px_0_30px_rgba(0,0,0,0.5)] animate-in slide-in-from-right duration-200">
+          <div className="w-[360px] shrink-0 h-full min-h-0 bg-zinc-900/95 border-l border-white/10 backdrop-blur-2xl flex flex-col z-20 shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
             {/* Drawer Header */}
-            <div className="p-4 border-b border-white/10 flex items-center justify-between">
+            <div className="p-4 border-b border-white/10 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 overflow-hidden">
                 <span
-                  className={`text-[9px] uppercase font-mono font-bold px-2 py-0.5 rounded-full border ${
+                  className={`text-[9px] uppercase font-mono font-bold px-2 py-0.5 rounded-full border shrink-0 ${
                     getNodeColor(selectedNode.type).text
                   } bg-white/5`}
                 >
@@ -400,7 +518,7 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
             </div>
 
             {/* Node Metadata & Ancestor Lineage Thread */}
-            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-4 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4 text-xs">
               {/* Node Overview Card */}
               <div className="p-3 rounded-2xl bg-zinc-950/80 border border-white/5 flex flex-col gap-2">
                 <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
@@ -410,7 +528,7 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
                   ID: {selectedNode.id}
                 </div>
                 {selectedNode.content && (
-                  <div className="text-zinc-300 leading-relaxed max-h-24 overflow-y-auto whitespace-pre-wrap bg-zinc-900/60 p-2 rounded-xl text-[11px] font-mono">
+                  <div className="text-zinc-300 leading-relaxed max-h-28 overflow-y-auto whitespace-pre-wrap bg-zinc-900/60 p-2 rounded-xl text-[11px] font-mono">
                     {selectedNode.content}
                   </div>
                 )}
@@ -441,10 +559,18 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
                       return (
                         <div
                           key={step.id || idx}
-                          className={`relative pl-8 flex flex-col gap-1 text-[11px] p-2 rounded-xl transition-all ${
+                          onClick={() =>
+                            handleNodeClick({
+                              id: step.id,
+                              name: step.title,
+                              type: step.type,
+                              content: step.content,
+                            })
+                          }
+                          className={`relative pl-8 flex flex-col gap-1 text-[11px] p-2 rounded-xl transition-all cursor-pointer ${
                             isTarget
                               ? "bg-purple-950/40 border border-purple-500/30 text-white"
-                              : "text-zinc-400 hover:text-zinc-200"
+                              : "text-zinc-400 hover:text-zinc-200 hover:bg-white/5"
                           }`}
                         >
                           {/* Dot on Timeline */}
@@ -472,7 +598,7 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
             </div>
 
             {/* Quick Branch Chat Input (Sprout new branch directly from this node) */}
-            <div className="p-3 bg-zinc-950 border-t border-white/10 flex flex-col gap-2">
+            <div className="p-3 bg-zinc-950 border-t border-white/10 flex flex-col gap-2 shrink-0">
               <span className="text-[10px] font-semibold text-zinc-400 flex items-center gap-1">
                 <Sparkles className="w-3 h-3 text-purple-400" />
                 Branch off a new question from this node:

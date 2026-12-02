@@ -7,7 +7,7 @@ export default function App() {
   const [demoPage, setDemoPage] = useState("graph"); // "graph" | "code" | "web"
 
   return (
-    <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-purple-500/30 selection:text-purple-200 relative overflow-hidden">
+    <div className="min-h-screen w-full bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-purple-500/30 selection:text-purple-200 relative overflow-x-hidden">
       {/* Top Demo Bar (Simulating Browser Tab / Webpage Environment) */}
       <nav className="w-full bg-zinc-900/60 border-b border-white/5 px-6 py-3 flex items-center justify-between backdrop-blur-md sticky top-0 z-10">
         <div className="flex items-center gap-3">
@@ -56,7 +56,7 @@ export default function App() {
       </nav>
 
       {/* Main Content Viewport */}
-      <div className="flex-1 w-full max-w-6xl mx-auto p-4 md:p-8 flex flex-col gap-6">
+      <div className="flex-1 w-full max-w-7xl mx-auto p-4 md:p-6 flex flex-col gap-4 min-h-0">
         {demoPage === "graph" ? (
           <KnowledgeGraphExplorer />
         ) : demoPage === "code" ? (
