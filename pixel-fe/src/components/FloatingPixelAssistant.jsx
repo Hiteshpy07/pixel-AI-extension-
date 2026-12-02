@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import SelectionOverlay from "../SelectionOverlay";
 import MascotAvatar from "./MascotAvatar";
+import GraphCanvas, { getGraphNodeColor } from "./GraphCanvas";
 import { apiFetch } from "../utils/api";
 import {
   Sparkles,
@@ -52,6 +53,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
   const [graphData, setGraphData] = useState({ nodes: [], links: [] });
   const [isGraphLoading, setIsGraphLoading] = useState(false);
   const [selectedGraphNode, setSelectedGraphNode] = useState(null);
+  const [graphFilterType, setGraphFilterType] = useState("all");
 
   // UI Utilities
   const [copiedCodeIndex, setCopiedCodeIndex] = useState(null);
@@ -188,6 +190,13 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
       return () => chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
     }
   }, []);
+
+  // Load graph data automatically when popup opens
+  useEffect(() => {
+    if (isOpen) {
+      fetchGraph();
+    }
+  }, [isOpen]);
 
   // Auto-scroll chat view
   useEffect(() => {
@@ -394,6 +403,8 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
 
         if (reconstructedMessages.length > 0) {
           setChatMessages(reconstructedMessages);
+        } else {
+          setChatMessages([]);
         }
 
         setActiveNodeId(nodeId);
@@ -510,7 +521,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
             onMouseDown={(e) => e.stopPropagation()}
           >
             {/* Header: Mascot, Title & Status */}
-            <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-purple-950/70 via-zinc-900/90 to-indigo-950/70 border-b border-white/10">
+            <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-purple-950/70 via-zinc-900/90 to-indigo-950/70 border-b border-white/10 shrink-0">
               <div
                 className="flex items-center gap-2.5 cursor-move flex-1"
                 onMouseDown={handleMouseDown}
@@ -574,7 +585,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
             </div>
 
             {/* Quick Snip Toolbar & Thumbnail */}
-            <div className="p-3 bg-zinc-900/40 border-b border-white/5 flex flex-col gap-2">
+            <div className="p-3 bg-zinc-900/40 border-b border-white/5 flex flex-col gap-2 shrink-0">
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setShowOverlay(true)}
@@ -633,7 +644,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
             </div>
 
             {/* Clean 3 Navigation Tabs */}
-            <div className="flex border-b border-white/5 bg-zinc-900/50 px-2 text-xs">
+            <div className="flex border-b border-white/5 bg-zinc-900/50 px-2 text-xs shrink-0">
               <button
                 onClick={() => setActiveTab("analysis")}
                 className={`flex-1 py-2 text-[11px] font-semibold border-b-2 flex items-center justify-center gap-1.5 transition-all ${
@@ -678,7 +689,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
             {/* TAB 1: ANALYSIS                                               */}
             {/* ------------------------------------------------------------- */}
             {activeTab === "analysis" && (
-              <div className="flex-1 overflow-y-auto p-3 text-xs flex flex-col gap-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto p-3 text-xs flex flex-col gap-2.5">
                 {/* Detected Tabs Chips */}
                 {screenMetadata?.tabs?.length > 0 && (
                   <div className="flex items-center gap-1 overflow-x-auto pb-1 text-[10px] text-zinc-400">
@@ -724,7 +735,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
             {/* TAB 2: BRANCH CHAT                                            */}
             {/* ------------------------------------------------------------- */}
             {activeTab === "chat" && (
-              <div className="flex-1 overflow-y-auto p-3 text-xs flex flex-col gap-3">
+              <div className="flex-1 min-h-0 overflow-y-auto p-3 text-xs flex flex-col gap-3">
                 {chatMessages.length === 0 ? (
                   <div className="h-48 flex flex-col items-center justify-center text-zinc-500 text-center gap-2">
                     <MessageSquare className="w-6 h-6 text-zinc-600" />
@@ -803,77 +814,104 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
             {/* TAB 3: OBSIDIAN KNOWLEDGE GRAPH VIEW                          */}
             {/* ------------------------------------------------------------- */}
             {activeTab === "graph" && (
-              <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
-                <div className="flex items-center justify-between text-[11px] text-zinc-400 pb-1 border-b border-white/5">
-                  <span className="font-semibold text-zinc-300 flex items-center gap-1">
-                    <GitBranch className="w-3 h-3 text-emerald-400" />
-                    Obsidian Knowledge Graph
-                  </span>
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {/* Compact Filter & Refresh Bar */}
+                <div className="px-3 py-2 bg-zinc-900/70 border-b border-white/5 flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex bg-zinc-950 p-0.5 rounded-lg border border-white/10 text-[10px]">
+                    {[
+                      { id: "all", label: "All" },
+                      { id: "project", label: "Proj" },
+                      { id: "screen", label: "Screen" },
+                      { id: "chat_message", label: "Chat" },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => setGraphFilterType(f.id)}
+                        className={`px-2 py-0.5 rounded-md font-medium transition-all ${
+                          graphFilterType === f.id
+                            ? "bg-purple-600 text-white shadow-sm"
+                            : "text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
                   <button
                     onClick={fetchGraph}
                     title="Refresh graph"
-                    className="p-1 hover:text-white transition-colors"
+                    className="p-1.5 rounded-lg bg-zinc-950 border border-white/10 text-zinc-400 hover:text-white transition-colors flex items-center gap-1 text-[10px]"
                   >
                     <RefreshCw className={`w-3 h-3 ${isGraphLoading ? "animate-spin" : ""}`} />
                   </button>
                 </div>
 
-                {graphData.nodes?.length === 0 ? (
-                  <div className="h-44 flex flex-col items-center justify-center text-center text-zinc-500 gap-2">
-                    <Share2 className="w-6 h-6 text-zinc-600" />
-                    <p className="text-[11px]">No graph memory recorded yet. Snip a screen to build your tree!</p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {graphData.nodes.map((n) => {
-                      const isCurrent = n.id === activeNodeId;
-                      const typeBadge =
-                        n.type === "project"
-                          ? "bg-amber-500/20 text-amber-300 border-amber-500/30"
-                          : n.type === "screen"
-                          ? "bg-purple-500/20 text-purple-300 border-purple-500/30"
-                          : "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
-
-                      return (
-                        <div
-                          key={n.id}
-                          onClick={() => handleSelectBranch(n.id)}
-                          className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between group ${
-                            isCurrent
-                              ? "bg-purple-950/40 border-purple-500/60 shadow-md shadow-purple-500/10"
-                              : "bg-zinc-900/60 border-white/5 hover:border-white/20 hover:bg-zinc-900"
-                          }`}
-                        >
-                          <div className="flex flex-col overflow-hidden max-w-[280px]">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded border ${typeBadge}`}>
-                                {n.type}
-                              </span>
-                              <span className="text-[11px] font-semibold text-zinc-200 truncate">
-                                {n.name}
-                              </span>
-                            </div>
-                            {n.content && (
-                              <span className="text-[10px] text-zinc-500 truncate mt-0.5 font-sans">
-                                {n.content.slice(0, 60)}...
-                              </span>
-                            )}
+                {/* Dynamic Interactive Node-and-Link Graph */}
+                <div className="flex-1 min-h-0 relative flex">
+                  <GraphCanvas
+                    nodes={graphData.nodes}
+                    links={graphData.links}
+                    filterType={graphFilterType}
+                    selectedNodeId={selectedGraphNode?.id || activeNodeId}
+                    compact={true}
+                    emptyHint="No graph memory recorded yet. Snip a screen (Space + P) to plant nodes!"
+                    onNodeClick={(node) => {
+                      setSelectedGraphNode(node);
+                      setActiveNodeId(node.id);
+                    }}
+                  >
+                    {/* Selected Node Floating Inspector Pill */}
+                    {selectedGraphNode && (
+                      <div
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="absolute bottom-2.5 left-2.5 right-2.5 bg-zinc-900/95 border border-purple-500/30 rounded-2xl p-2.5 backdrop-blur-xl shadow-2xl flex items-center justify-between gap-2 z-20"
+                      >
+                        <div className="flex flex-col overflow-hidden min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[9px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
+                                getGraphNodeColor(selectedGraphNode.type).badge
+                              }`}
+                            >
+                              {selectedGraphNode.type}
+                            </span>
+                            <span className="text-[11px] font-semibold text-white truncate">
+                              {selectedGraphNode.name}
+                            </span>
                           </div>
-
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <span className="text-[9.5px] text-zinc-400">Load</span>
-                            <ArrowRight className="w-3 h-3 text-purple-400" />
-                          </div>
+                          {selectedGraphNode.content && (
+                            <span className="text-[10px] text-zinc-400 truncate mt-0.5">
+                              {selectedGraphNode.content}
+                            </span>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => handleSelectBranch(selectedGraphNode.id)}
+                            className="bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-semibold px-2.5 py-1.5 rounded-xl flex items-center gap-1 transition-colors shadow-md shadow-purple-600/30"
+                          >
+                            <span>Load</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => setSelectedGraphNode(null)}
+                            title="Close preview"
+                            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </GraphCanvas>
+                </div>
               </div>
             )}
 
             {/* Bottom Follow-up Input Bar (Visible on all tabs) */}
-            <div className="p-2.5 bg-zinc-900/90 border-t border-white/10 flex gap-2">
+            <div className="p-2.5 bg-zinc-900/90 border-t border-white/10 flex gap-2 shrink-0">
               <input
                 type="text"
                 value={chatInput}
