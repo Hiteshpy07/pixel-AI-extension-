@@ -55,11 +55,11 @@ class VectorStore:
 
 
     def search_code(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
-        """search code using similarity search."""
-        if not self.text_records:# self.textrecords is the text vector dict locally 
+        """search code using similarity search with all-MiniLM-L6-v2 (384-d)."""
+        if not self.text_records:
             return [] 
 
-        query_vector=embed_query(query)
+        query_vector = embed_text(query)
         scored = []
         for record in self.text_records:
             score = float(np.dot(query_vector, record["vector"]))
@@ -70,7 +70,7 @@ class VectorStore:
 
 
     def search_diagrams(self, query_img_path: str, top_k: int = 3) -> List[Dict[str, Any]]:
-        """Search for similar visual components (buttons, cards, forms, etc.)."""
+        """Search for similar visual components using an image probe."""
         if not self.visual_records:
             return []
 
@@ -83,15 +83,28 @@ class VectorStore:
         return scored[:top_k]
 
 
+    def search_diagrams_by_text(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
+        """Search visual diagrams using text query via CLIP (512-d text-image alignment)."""
+        if not self.visual_records:
+            return []
+
+        query_vector = embed_query(query)
+        scored = []
+        for record in self.visual_records:
+            score = float(np.dot(query_vector, record["vector"]))
+            scored.append({**record, "similarity": score})
+        scored.sort(key=lambda x: x["similarity"], reverse=True)
+        return scored[:top_k]
+
+
     def search_hybrid(self, query: str, top_k: int = 3) -> Dict[str, Any]:
-        """Multi-modal search across code + diagrams (for advanced agents)."""
+        """Dual-branch retrieval across 384-d code space and 512-d CLIP diagram space."""
         code_results = self.search_code(query, top_k=top_k)
-        # In a real app, we'd embed the query as an image too or do cross-modal search
-        # For now, we'll just return both
+        visual_results = self.search_diagrams_by_text(query, top_k=top_k)
         return {
             "query": query,
             "code_matches": code_results,
-            "visual_matches": []  # Add visual search later
+            "visual_matches": visual_results
         }
 
 
