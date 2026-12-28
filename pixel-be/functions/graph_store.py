@@ -1,9 +1,15 @@
+import os
+import sys
 import sqlite3
 import json
 import uuid
 import time
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from functions.db import get_pool
 
 
 @dataclass
@@ -15,6 +21,8 @@ class GraphNode:
     content: str
     meta: Dict[str, Any]
     created_at: float
+
+
 @dataclass
 class GraphEdge:
     id: str
@@ -22,38 +30,37 @@ class GraphEdge:
     target_id: str
     relation: str  # "belongs_to_project" | "branch_from" | "semantic_similarity"
     weight: float = 1.0
-#these are just two classes decribed to keep the no info , not db includes
 
 
-#main class that manages enverything
 class GraphStore:
+    """
+    Knowledge graph persistence layer.
+    Uses Neon/Postgres via functions.db.get_pool() when DATABASE_URL is set
+    (or falls back to SQLite when db_path=':memory:' for unit tests).
+    """
 
-    #this two functions are basically for db connection 
-    def __init__(self, db_path: str = "pixel_graph.db"):
+    def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path
+        self.use_postgres = bool(os.getenv("DATABASE_URL")) and db_path != ":memory:"
         self._memory_conn = None
-        if db_path == ":memory:":
-            self._memory_conn = sqlite3.connect(":memory:")
-            self._memory_conn.row_factory = sqlite3.Row
-        self._init_db()
 
-    def _get_connection(self) -> sqlite3.Connection:
-        'return a connection with db with row factory enabled!!'
+        if not self.use_postgres:
+            target = db_path or "pixel_graph.db"
+            if target == ":memory:":
+                self._memory_conn = sqlite3.connect(":memory:")
+                self._memory_conn.row_factory = sqlite3.Row
+            self._init_sqlite_db(target)
+
+    def _get_sqlite_conn(self) -> sqlite3.Connection:
         if self._memory_conn is not None:
             return self._memory_conn
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path or "pixel_graph.db")
         conn.row_factory = sqlite3.Row
         return conn
 
-
-
-
-    def _init_db(self):
-        'now as we have recevie the connections and all , here we will create coluns adn rows to fill up data'
-        with self._get_connection() as conn:
-            cursor = conn.cursor()#what is cursor ? why it is used??
-
-            #creating the table-nodes table
+    def _init_sqlite_db(self, target: str):
+        with self._get_sqlite_conn() as conn:
+            cursor = conn.cursor()
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS nodes (
                     id TEXT PRIMARY KEY,
@@ -66,7 +73,6 @@ class GraphStore:
                     FOREIGN KEY (parent_id) REFERENCES nodes (id) ON DELETE SET NULL
                 )
             """)
-            #the edge table is cretaed to establish connection beteen the nodes 
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS edges (
                     id TEXT PRIMARY KEY,
@@ -78,14 +84,10 @@ class GraphStore:
                     FOREIGN KEY (target_id) REFERENCES nodes (id) ON DELETE CASCADE
                 )
             """)
-            conn.commit() 
-
-              # 3. Speed Indexes (Makes climbing 1,000 nodes take 0.001ms)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes (parent_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_edges_source ON edges (source_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_edges_target ON edges (target_id)")
             conn.commit()
-
 
     def add_node(
         self,
@@ -94,12 +96,9 @@ class GraphStore:
         content: str = "",
         parent_id: Optional[str] = None,
         meta: Optional[Dict[str, Any]] = None,
-        node_id: Optional[str] = None
+        node_id: Optional[str] = None,
     ) -> GraphNode:
-        """
-        Creates a new node in SQLite.
-        If parent_id is given, it automatically creates a 'branch_from' edge!
-        """
+        """Creates or updates a node and automatically links a 'branch_from' edge to parent_id."""
         nid = node_id or f"node_{uuid.uuid4().hex[:8]}"
         now = time.time()
         meta = meta or {}
@@ -110,18 +109,61 @@ class GraphStore:
             title=title,
             content=content,
             meta=meta,
-            created_at=now
+            created_at=now,
         )
-        with self._get_connection() as conn:
+
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO nodes (id, parent_id, node_type, title, content, meta, created_at)
+                        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s)
+                        ON CONFLICT (id) DO UPDATE SET
+                            title = EXCLUDED.title,
+                            content = EXCLUDED.content,
+                            meta = EXCLUDED.meta
+                        """,
+                        (
+                            node.id,
+                            node.parent_id,
+                            node.node_type,
+                            node.title,
+                            node.content,
+                            json.dumps(node.meta),
+                            node.created_at,
+                        ),
+                    )
+                    if parent_id:
+                        edge_id = f"edge_{uuid.uuid4().hex[:8]}"
+                        cur.execute(
+                            """
+                            INSERT INTO edges (id, source_id, target_id, relation, weight)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT (id) DO NOTHING
+                            """,
+                            (edge_id, node.id, parent_id, "branch_from", 1.0),
+                        )
+                conn.commit()
+            return node
+
+        with self._get_sqlite_conn() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
                 INSERT OR REPLACE INTO nodes (id, parent_id, node_type, title, content, meta_json, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (node.id, node.parent_id, node.node_type, node.title, node.content, json.dumps(node.meta), node.created_at)
+                (
+                    node.id,
+                    node.parent_id,
+                    node.node_type,
+                    node.title,
+                    node.content,
+                    json.dumps(node.meta),
+                    node.created_at,
+                ),
             )
-            # Automatically connect to parent if provided!
             if parent_id:
                 edge_id = f"edge_{uuid.uuid4().hex[:8]}"
                 cursor.execute(
@@ -129,40 +171,91 @@ class GraphStore:
                     INSERT OR IGNORE INTO edges (id, source_id, target_id, relation, weight)
                     VALUES (?, ?, ?, ?, ?)
                     """,
-                    (edge_id, node.id, parent_id, "branch_from", 1.0)
+                    (edge_id, node.id, parent_id, "branch_from", 1.0),
                 )
             conn.commit()
         return node
+
     def add_edge(self, source_id: str, target_id: str, relation: str, weight: float = 1.0) -> GraphEdge:
         """Creates an explicit connection (e.g. belongs_to_project or semantic link)."""
         edge_id = f"edge_{uuid.uuid4().hex[:8]}"
         edge = GraphEdge(id=edge_id, source_id=source_id, target_id=target_id, relation=relation, weight=weight)
-        with self._get_connection() as conn:
+
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO edges (id, source_id, target_id, relation, weight)
+                        VALUES (%s, %s, %s, %s, %s)
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (edge.id, edge.source_id, edge.target_id, edge.relation, edge.weight),
+                    )
+                conn.commit()
+            return edge
+
+        with self._get_sqlite_conn() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
                 INSERT OR IGNORE INTO edges (id, source_id, target_id, relation, weight)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (edge.id, edge.source_id, edge.target_id, edge.relation, edge.weight)
+                (edge.id, edge.source_id, edge.target_id, edge.relation, edge.weight),
             )
             conn.commit()
         return edge
 
-
-
-     # -------------------------------------------------------------
     def get_branch_history(self, node_id: str) -> List[GraphNode]:
         """
-        MAGIC METHOD:
-        Climbs from the current node up to the root ancestor.
-        Returns: [RootScreen, BranchQuestion, AIAnswer, SubQuestion]
-        Ensures Branch A never sees Branch B's messages (zero crosstalk)!
+        Climbs from node_id up to the root ancestor in a single round-trip
+        using a Recursive CTE with cycle protection.
+        Returns: [RootAncestor, ..., CurrentNode]
         """
-        chain = []
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        WITH RECURSIVE branch AS (
+                            SELECT id, parent_id, node_type, title, content, meta, created_at,
+                                   0 AS depth, ARRAY[id] AS path
+                            FROM nodes
+                            WHERE id = %s
+                            UNION ALL
+                            SELECT n.id, n.parent_id, n.node_type, n.title, n.content, n.meta, n.created_at,
+                                   b.depth + 1, b.path || n.id
+                            FROM nodes n
+                            JOIN branch b ON n.id = b.parent_id
+                            WHERE b.depth < 100
+                              AND NOT (n.id = ANY(b.path))
+                        )
+                        SELECT id, parent_id, node_type, title, content, meta, created_at
+                        FROM branch
+                        ORDER BY depth DESC;
+                        """,
+                        (node_id,),
+                    )
+                    rows = cur.fetchall()
+
+            return [
+                GraphNode(
+                    id=r["id"],
+                    parent_id=r["parent_id"],
+                    node_type=r["node_type"],
+                    title=r["title"],
+                    content=r["content"] or "",
+                    meta=r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}"),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
+
+        chain: List[GraphNode] = []
         curr_id = node_id
         visited = set()
-        with self._get_connection() as conn:
+        with self._get_sqlite_conn() as conn:
             cursor = conn.cursor()
             while curr_id and curr_id not in visited:
                 visited.add(curr_id)
@@ -170,39 +263,68 @@ class GraphStore:
                 row = cursor.fetchone()
                 if not row:
                     break
-                node = GraphNode(
-                    id=row["id"],
-                    parent_id=row["parent_id"],
-                    node_type=row["node_type"],
-                    title=row["title"],
-                    content=row["content"],
-                    meta=json.loads(row["meta_json"] or "{}"),
-                    created_at=row["created_at"]
+                chain.append(
+                    GraphNode(
+                        id=row["id"],
+                        parent_id=row["parent_id"],
+                        node_type=row["node_type"],
+                        title=row["title"],
+                        content=row["content"],
+                        meta=json.loads(row["meta_json"] or "{}"),
+                        created_at=row["created_at"],
+                    )
                 )
-                chain.append(node)
-                curr_id = row["parent_id"]  # Climb up to parent!
-        chain.reverse()  # Order from oldest ancestor to current node
+                curr_id = row["parent_id"]
+        chain.reverse()
         return chain
-    # -------------------------------------------------------------
-    # 5. Obsidian Force-Graph Serializer
-    # -------------------------------------------------------------
+
     def get_graph_data(self) -> Dict[str, Any]:
-        """
-        Outputs graph in the exact JSON format needed by react-force-graph-2d:
-        { "nodes": [...], "links": [...] }
-        """
-        with self._get_connection() as conn:
+        """Outputs graph in { 'nodes': [...], 'links': [...] } format for frontend."""
+        type_size = {
+            "project": 22,
+            "screen": 14,
+            "chat_message": 9,
+        }
+
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT id, node_type, title, content, meta, created_at FROM nodes ORDER BY created_at ASC")
+                    node_rows = cur.fetchall()
+                    cur.execute("SELECT id, source_id, target_id, relation, weight FROM edges")
+                    edge_rows = cur.fetchall()
+
+            nodes = [
+                {
+                    "id": r["id"],
+                    "name": r["title"],
+                    "type": r["node_type"],
+                    "content": r["content"],
+                    "val": type_size.get(r["node_type"], 10),
+                    "created_at": r["created_at"],
+                    "meta": r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}"),
+                }
+                for r in node_rows
+            ]
+            links = [
+                {
+                    "id": r["id"],
+                    "source": r["source_id"],
+                    "target": r["target_id"],
+                    "relation": r["relation"],
+                    "weight": r["weight"],
+                }
+                for r in edge_rows
+            ]
+            return {"nodes": nodes, "links": links}
+
+        with self._get_sqlite_conn() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM nodes ORDER BY created_at ASC")
             node_rows = cursor.fetchall()
             cursor.execute("SELECT * FROM edges")
             edge_rows = cursor.fetchall()
-        # Visual sizes for the frontend bubbles
-        type_size = {
-            "project": 22,       # Big bubble
-            "screen": 14,        # Medium bubble
-            "chat_message": 9    # Small bubble
-        }
+
         nodes = [
             {
                 "id": r["id"],
@@ -211,7 +333,7 @@ class GraphStore:
                 "content": r["content"],
                 "val": type_size.get(r["node_type"], 10),
                 "created_at": r["created_at"],
-                "meta": json.loads(r["meta_json"] or "{}")
+                "meta": json.loads(r["meta_json"] or "{}"),
             }
             for r in node_rows
         ]
@@ -221,45 +343,25 @@ class GraphStore:
                 "source": r["source_id"],
                 "target": r["target_id"],
                 "relation": r["relation"],
-                "weight": r["weight"]
+                "weight": r["weight"],
             }
             for r in edge_rows
         ]
         return {"nodes": nodes, "links": links}
-# -------------------------------------------------------------
-# 🧪 Test Runner
-# -------------------------------------------------------------
+
+
 if __name__ == "__main__":
     print("🧪 Testing GraphStore (In-Memory)...")
     store = GraphStore(":memory:")
-    # 1. Create Project
     proj = store.add_node(node_type="project", title="Project: Pixel-BE")
-    print(f"Created: {proj.title} (ID: {proj.id})")
-    # 2. Create Screen under Project
     screen = store.add_node(node_type="screen", title="FastAPI Auth Screen", parent_id=proj.id)
     store.add_edge(screen.id, proj.id, "belongs_to_project")
-    # 3. Branch A: Debug error
     branch_a = store.add_node(node_type="chat_message", title="User: Why 401 Unauthorized?", parent_id=screen.id)
     ans_a = store.add_node(node_type="chat_message", title="AI: Token was expired", parent_id=branch_a.id)
-    # 4. Branch B: Refactor in Go (forked from the SAME screen!)
-    branch_b = store.add_node(node_type="chat_message", title="User: Rewrite this in Go", parent_id=screen.id)
-    # 5. Check Lineage of Branch A (Should NOT see Branch B!)
+    store.add_node(node_type="chat_message", title="User: Rewrite this in Go", parent_id=screen.id)
     lineage = store.get_branch_history(ans_a.id)
     lineage_titles = [n.title for n in lineage]
-    print("\n🌿 Branch A Lineage Chain:")
-    for t in lineage_titles:
-        print(f"   -> {t}")
     assert "User: Rewrite this in Go" not in lineage_titles, "Crosstalk detected!"
-    print("✅ Context isolation verified! Branch B is completely invisible to Branch A.")
-    # 6. Check Obsidian Graph Output
+    print("✅ Context isolation verified!")
     graph = store.get_graph_data()
-    print(f"\n📊 Obsidian Graph Data: {len(graph['nodes'])} nodes, {len(graph['links'])} links")
-    print("🎉 All Graph tests passed!")
-
-
-    
-
-
-        
-
-        
+    print(f"📊 Graph Data: {len(graph['nodes'])} nodes, {len(graph['links'])} links")

@@ -120,3 +120,4 @@ def init_schema():
         with conn.cursor() as cur:
             cur.execute(schema_sql)
         conn.commit()
+

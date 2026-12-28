@@ -1,4 +1,3 @@
-from dotenv.main import _load_dotenv_disabled
 import os
 import base64
 import warnings
@@ -257,6 +256,7 @@ app.add_middleware(
 
 import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, HTTPException
@@ -267,6 +267,7 @@ from google import genai
 from google.genai import types
 
 sys.path.append(str(Path(__file__).resolve().parent))
+from functions.db import init_schema
 from functions.screenshot import screenshot
 from functions.splliting_img import splitnsave
 from functions.redaction import redact_info
@@ -287,14 +288,23 @@ if not GEMINI_API_KEY:
 
 
 client = genai.Client(api_key=GEMINI_API_KEY)
-graph_store = GraphStore("pixel_graph.db") 
-vector_store = VectorStore()  
+graph_store = GraphStore()
+vector_store = VectorStore()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if os.getenv("DATABASE_URL"):
+        init_schema()
+    yield
+
 
 #setting uo the fastapi client 
 app = FastAPI(
     title="Pixel AI Brain",
     description="scrnshot and learn with ai",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=lifespan,
 )
 #cors config
 app.add_middleware(
@@ -549,7 +559,9 @@ def get_branch_history(node_id: str):
 
 if __name__ == "__main__":
     import uvicorn
-    print("🚀 Pixel AI Brain is live on http://localhost:5001")
-    uvicorn.run("main:app", host="0.0.0.0", port=5001, reload=True)
+    port = int(os.getenv("PORT", "5001"))
+    is_dev = os.getenv("ENV", "dev") == "dev"
+    print(f"🚀 Pixel AI Brain is live on http://localhost:{port}")
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=is_dev)
 
 
