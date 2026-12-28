@@ -256,6 +256,7 @@ app.add_middleware(
 
 import os
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -324,6 +325,7 @@ class CaptureRequest(BaseModel):
     prompt: Optional[str] = None                 # Optional question about the screen
     project_name: Optional[str] = None           # Optional project name override
     parent_node_id: Optional[str] = None         # Optional branch parent
+    prompt_id: Optional[str] = None              # Optional folder/node ID for saved assets
 
 
 
@@ -346,8 +348,9 @@ def capture_screen(req: CaptureRequest):
     indexes into SQLite graph & vector memory, and answers initial prompt.
     """
     try:
+        capture_prompt_id = req.prompt_id or f"node_{uuid.uuid4().hex[:8]}"
         pil_image = screenshot(req.image)
-        split_data = splitnsave(pil_image)
+        split_data = splitnsave(pil_image, prompt_id=capture_prompt_id)
 
         # Taking parts of the split image
         tab_file = split_data['tab_bar_file']
@@ -375,6 +378,7 @@ def capture_screen(req: CaptureRequest):
             node_id=proj_id
         )
         screen_node = graph_store.add_node(
+            node_id=split_data["prompt_id"],
             node_type="screen",
             title=f"Screen: {active_project} ({len(diagram_crops)} diagrams)",
             content=safe_code[:300] if safe_code else "No code extracted",
@@ -383,6 +387,7 @@ def capture_screen(req: CaptureRequest):
                 "tabs": detected_tabs,
                 "project": active_project,
                 "diagram_count": len(diagram_crops),
+                "capture_dir": split_data["capture_dir"],
                 "full_code": safe_code
             }
         )

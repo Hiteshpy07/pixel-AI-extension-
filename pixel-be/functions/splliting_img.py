@@ -1,24 +1,42 @@
 import os
+import re
 import uuid
 from PIL import Image
-from typing import Dict, Any, Union
+from typing import Dict, Any, Optional, Union
 from visual_extractor import VisualExtractor
+
+
+def _sanitize_prompt_id(prompt_id: Optional[str]) -> str:
+    """Ensure prompt_id is safe to use as a directory name."""
+    if not prompt_id or not str(prompt_id).strip():
+        return f"prompt_{uuid.uuid4().hex[:8]}"
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", str(prompt_id).strip())
+    return cleaned or f"prompt_{uuid.uuid4().hex[:8]}"
 
 
 def splitnsave(
     image: Union[str, Image.Image],
     output_dir: str = "temp_images",
     tab_height: int = 70,
+    prompt_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Splits a screenshot into tab_bar (top 70px) and viewport (>70px), extracts
-    diagram regions via OpenCV, and saves them under a unique per-capture folder.
+    Splits a screenshot into tab_bar and viewport, extracts diagram regions via OpenCV,
+    and saves all outputs under a modular prompt folder:
+      <output_dir>/<prompt_id>/
+        ├── tab_bar.png
+        ├── viewport.png
+        └── crops/
+            ├── diagram_1.png
+            └── ...
     """
     if not image:
         raise ValueError("image_input is required")
 
-    capture_dir = os.path.join(output_dir, f"cap_{uuid.uuid4().hex[:8]}")
-    os.makedirs(capture_dir, exist_ok=True)
+    safe_prompt_id = _sanitize_prompt_id(prompt_id)
+    capture_dir = os.path.join(output_dir, safe_prompt_id)
+    crops_dir = os.path.join(capture_dir, "crops")
+    os.makedirs(crops_dir, exist_ok=True)
 
     width, height = image.size
     print(f"📐 Original screenshot dimensions: {width}x{height}")
@@ -43,8 +61,8 @@ def splitnsave(
 
     saved_diagrams = []
     for i, region in enumerate(diagram_regions, start=1):
-        diagram_name = f"diagram{i}.png"
-        diagram_path = os.path.join(capture_dir, diagram_name)
+        diagram_name = f"diagram_{i}.png"
+        diagram_path = os.path.join(crops_dir, diagram_name)
         region.image.save(diagram_path)
 
         saved_diagrams.append({
@@ -57,6 +75,9 @@ def splitnsave(
 
     return {
         "status": "success",
+        "prompt_id": safe_prompt_id,
+        "capture_dir": capture_dir,
+        "crops_dir": crops_dir,
         "tab_bar_file": tab_bar_path,
         "viewport_file": viewport_path,
         "diagram_crops": saved_diagrams,
