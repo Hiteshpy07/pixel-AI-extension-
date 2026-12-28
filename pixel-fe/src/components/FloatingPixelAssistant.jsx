@@ -528,6 +528,16 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
         <SelectionOverlay
           onCaptured={() => setShowOverlay(false)}
           onImageReady={handleImageReady}
+          onCaptureError={(errMsg) => {
+            setShowOverlay(false);
+            setIsOpen(true);
+            setIsMinimized(false);
+            setActiveTab("chat");
+            setChatMessages((prev) => [
+              ...prev,
+              { role: "model", text: `⚠️ Screen capture failed: ${errMsg}` },
+            ]);
+          }}
         />
       )}
 

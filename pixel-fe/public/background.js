@@ -61,24 +61,34 @@ async function handleApiRequest(url, options, sendResponse) {
   }
 }
 
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 async function handleCapture(tab, cropData, sendResponse) {
   try {
-    // Capture visible viewport of current window
-    const dataUrl = await chrome.tabs.captureVisibleTab(null, { format: 'png' });
+    // Capture visible viewport of the tab's window
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab?.windowId ?? null, { format: 'png' });
     const res = await fetch(dataUrl);
     const blob = await res.blob();
     const bitmap = await createImageBitmap(blob);
 
-    // Account for Retina / High-DPI display scaling
-    const tabWidth = tab?.width || 1;
-    const tabHeight = tab?.height || 1;
+    // Account for Retina / High-DPI display scaling safely
+    const tabWidth = tab?.width || cropData.viewportWidth || bitmap.width;
+    const tabHeight = tab?.height || cropData.viewportHeight || bitmap.height;
     const scaleX = bitmap.width / tabWidth;
     const scaleY = bitmap.height / tabHeight;
 
-    const targetWidth = Math.max(1, Math.round(cropData.width * scaleX));
-    const targetHeight = Math.max(1, Math.round(cropData.height * scaleY));
-    const targetX = Math.round(cropData.x * scaleX);
-    const targetY = Math.round(cropData.y * scaleY);
+    const targetX = Math.max(0, Math.min(bitmap.width - 1, Math.round(cropData.x * scaleX)));
+    const targetY = Math.max(0, Math.min(bitmap.height - 1, Math.round(cropData.y * scaleY)));
+    const targetWidth = Math.max(1, Math.min(bitmap.width - targetX, Math.round(cropData.width * scaleX)));
+    const targetHeight = Math.max(1, Math.min(bitmap.height - targetY, Math.round(cropData.height * scaleY)));
 
     const canvas = new OffscreenCanvas(targetWidth, targetHeight);
     const ctx = canvas.getContext('2d');
@@ -87,14 +97,11 @@ async function handleCapture(tab, cropData, sendResponse) {
       targetX, targetY, targetWidth, targetHeight,
       0, 0, targetWidth, targetHeight
     );
+    bitmap.close?.();
 
     const outBlob = await canvas.convertToBlob({ type: 'image/png' });
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64 = reader.result.split(',')[1];
-      sendResponse({ success: true, base64 });
-    };
-    reader.readAsDataURL(outBlob);
+    const base64 = await blobToBase64(outBlob);
+    sendResponse({ success: true, base64 });
   } catch (err) {
     console.error('Pixel tab capture failed:', err);
     sendResponse({ success: false, error: err.message });

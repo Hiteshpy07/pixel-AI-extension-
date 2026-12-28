@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 
-export default function SelectionOverlay({ onCaptured, onImageReady }) {
+export default function SelectionOverlay({ onCaptured, onImageReady, onCaptureError }) {
   const [isSelecting, setIsSelecting] = useState(false);
   const [startPos, setStartPos] = useState({ x: 0, y: 0 });
   const [currentPos, setCurrentPos] = useState({ x: 0, y: 0 });
@@ -105,6 +105,7 @@ export default function SelectionOverlay({ onCaptured, onImageReady }) {
       onCaptured();
     } catch (err) {
       console.warn("DisplayMedia capture canceled or failed", err);
+      onCaptureError?.(err?.message || "Screen capture was canceled or blocked.");
       onCaptured();
     }
   };
@@ -127,11 +128,14 @@ export default function SelectionOverlay({ onCaptured, onImageReady }) {
       chrome.runtime.sendMessage(
         { type: "CAPTURE_TAB", cropData },
         async (response) => {
-          if (response && response.success && response.base64) {
+          const runtimeErr = chrome.runtime.lastError;
+          if (!runtimeErr && response && response.success && response.base64) {
             if (onImageReady) onImageReady(response.base64);
             onCaptured();
           } else {
-            // Fallback to DisplayMedia if background script not responding
+            const errReason = runtimeErr?.message || response?.error || "Tab capture failed";
+            console.warn("Extension CAPTURE_TAB fallback:", errReason);
+            // Fallback to DisplayMedia if background capture failed
             await captureViaDisplayMedia(cropData);
           }
         }
@@ -151,6 +155,8 @@ export default function SelectionOverlay({ onCaptured, onImageReady }) {
       y: Math.min(startPos.y, currentPos.y),
       width: Math.abs(currentPos.x - startPos.x),
       height: Math.abs(currentPos.y - startPos.y),
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
     };
 
     if (cropData.width > 15 && cropData.height > 15) {
