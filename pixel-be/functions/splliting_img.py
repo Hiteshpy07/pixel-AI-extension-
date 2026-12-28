@@ -61,12 +61,13 @@ def splitnsave(
 
     saved_diagrams = []
     for i, region in enumerate(diagram_regions, start=1):
-        diagram_name = f"diagram_{i}.png"
+        crop_id = region.crop_id or f"diagram_{i}"
+        diagram_name = f"{crop_id}.png"
         diagram_path = os.path.join(crops_dir, diagram_name)
         region.image.save(diagram_path)
 
         saved_diagrams.append({
-            "crop_id": region.crop_id,
+            "crop_id": crop_id,
             "file_path": diagram_path,
             "label": region.confidence_label,
             "bbox": region.bbox,

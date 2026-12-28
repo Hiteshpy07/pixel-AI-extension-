@@ -88,7 +88,7 @@ class VisualExtractor:
                     label = "vertical_process_diagram"
 
                 regions.append(VisualRegion(
-                    crop_id=f"screen_{page_number}_crop_{crop_counter}",
+                    crop_id="",
                     page_number=page_number,
                     image=cropped_pil,
                     bbox=(pad_x1, pad_y1, pad_x2 - pad_x1, pad_y2 - pad_y1),
@@ -97,4 +97,6 @@ class VisualExtractor:
                 ))
 
         regions.sort(key=lambda r: r.bbox[1])
+        for idx, region in enumerate(regions, start=1):
+            region.crop_id = f"diagram_{idx}"
         return regions

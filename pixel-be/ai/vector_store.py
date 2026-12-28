@@ -148,18 +148,26 @@ class VectorStore:
                     (query_vec, modality, query_vec, top_k),
                 )
                 rows = cur.fetchall()
-        return [
-            {
+        results = []
+        for r in rows:
+            resolved_path = None
+            if modality == "diagram":
+                prefix = f"{r['screen_id']}_"
+                crop_name = r["record_id"][len(prefix):] if r["record_id"].startswith(prefix) else r["record_id"]
+                candidate = os.path.join("temp_images", r["screen_id"], "crops", f"{crop_name}.png")
+                if os.path.exists(candidate):
+                    resolved_path = candidate
+
+            results.append({
                 "record_id": r["record_id"],
                 "screen_id": r["screen_id"],
                 "project": r["project_name"],
                 "label": r["label"],
                 "text": r["text_content"],
-                "file_path": None,
+                "file_path": resolved_path,
                 "similarity": float(r["similarity"]),
-            }
-            for r in rows
-        ]
+            })
+        return results
 
     def search_code(self, query: str, top_k: int = 3, query_vector: Optional[np.ndarray] = None) -> List[Dict[str, Any]]:
         """Search indexed code text in 768-d Gemini space or 384-d local MiniLM space."""

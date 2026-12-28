@@ -388,6 +388,15 @@ def capture_screen(req: CaptureRequest):
                 "project": active_project,
                 "diagram_count": len(diagram_crops),
                 "capture_dir": split_data["capture_dir"],
+                "crops": [
+                    {
+                        "crop_id": c["crop_id"],
+                        "label": c["label"],
+                        "bbox": c["bbox"],
+                        "file_path": c["file_path"],
+                    }
+                    for c in diagram_crops
+                ],
                 "full_code": safe_code
             }
         )
@@ -467,10 +476,15 @@ def chat_endpoint(req: ChatRequest):
 
         # Context from previous conversation branch in graph
         lineage_context = ""
+        branch_crop_paths = []
         if req.parent_node_id:
             chain = graph_store.get_branch_history(req.parent_node_id)
             for node in chain:
                 lineage_context += f"[{node.node_type.upper()}]: {node.title}\n{node.content}\n\n"
+                if node.node_type == "screen" and isinstance(node.meta, dict):
+                    for c in node.meta.get("crops", []):
+                        if c.get("file_path"):
+                            branch_crop_paths.append(c["file_path"])
 
         # Prompt text to get the answer
         prompt_text = (
@@ -482,10 +496,12 @@ def chat_endpoint(req: ChatRequest):
         )
         contents = [prompt_text]
 
-        # Finding matching visuals
-        for match in hybrid_memory.get("visual_matches", []):
-            img_path = match.get("file_path")
-            if img_path and os.path.exists(img_path):
+        # Attach matching visuals (deduplicated across vector matches & branch screen crops)
+        seen_paths = set()
+        candidate_paths = [m.get("file_path") for m in hybrid_memory.get("visual_matches", [])] + branch_crop_paths
+        for img_path in candidate_paths:
+            if img_path and img_path not in seen_paths and os.path.exists(img_path):
+                seen_paths.add(img_path)
                 with open(img_path, "rb") as f:
                     contents.append(types.Part.from_bytes(data=f.read(), mime_type="image/png"))
 
