@@ -41,8 +41,8 @@
   "commands": {
     "toggle-snip": {
       "suggested_key": {
-        "default": "Alt+S",
-        "mac": "Alt+S"
+        "default": "Alt+P",
+        "mac": "Alt+P"
       },
       "description": "Snip screen area with Pixel"
     }
