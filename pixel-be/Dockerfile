@@ -5,7 +5,10 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=5001 \
-    ENV=prod
+    ENV=prod \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1
 
 WORKDIR /app
 
@@ -24,6 +27,9 @@ RUN if [ "$INSTALL_TARGET" = "local" ]; then \
     else \
       pip install --no-cache-dir -r requirements-base.txt; \
     fi
+
+# Pre-bake Indra OCR weights into the image to avoid cold-start downloads on Render
+RUN python -c "import indra_ocr; indra_ocr.load(threads=1, math=False)" || python -c "import indra_ocr; indra_ocr.load(threads=1)"
 
 COPY . .
 
