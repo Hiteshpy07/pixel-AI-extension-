@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pixel AI</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      width: 320px;
+      min-height: 200px;
+      font-family: 'Segoe UI', sans-serif;
+      background: #0a0a0a;
+      color: white;
+    }
+
+    .header {
+      background: linear-gradient(135deg, #7c3aed, #5b21b6);
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #a855f7, #7c3aed);
+      border: 2px solid white;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      overflow: hidden;
+    }
+
+    .avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+    .header-text h1 {
+      font-size: 16px;
+      font-weight: 700;
+      color: white;
+    }
+
+    .header-text p {
+      font-size: 11px;
+      color: rgba(255,255,255,0.7);
+      margin-top: 2px;
+    }
+
+    .status-dot {
+      width: 8px; height: 8px;
+      background: #4ade80;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 5px;
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+
+    .body { padding: 20px; }
+
+    .api-section {
+      margin-bottom: 16px;
+    }
+
+    .api-section label {
+      font-size: 11px;
+      color: rgba(255,255,255,0.6);
+      display: block;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .api-input-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .api-input-row input {
+      flex: 1;
+      background: #1a1a1a;
+      border: 1px solid #333;
+      border-radius: 10px;
+      padding: 8px 12px;
+      color: white;
+      font-size: 12px;
+      outline: none;
+      transition: border 0.2s;
+    }
+
+    .api-input-row input:focus { border-color: #7c3aed; }
+
+    .save-btn {
+      background: #7c3aed;
+      border: none;
+      border-radius: 10px;
+      color: white;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 14px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .save-btn:hover { background: #6d28d9; }
+
+    .saved-badge {
+      display: none;
+      font-size: 10px;
+      color: #4ade80;
+      margin-top: 4px;
+    }
+
+    .saved-badge.show { display: block; }
+
+    .capture-btn {
+      width: 100%;
+      background: linear-gradient(135deg, #7c3aed, #5b21b6);
+      border: none;
+      border-radius: 14px;
+      color: white;
+      font-size: 14px;
+      font-weight: 700;
+      padding: 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: all 0.2s;
+      box-shadow: 0 4px 15px rgba(124, 58, 237, 0.4);
+    }
+
+    .capture-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 20px rgba(124, 58, 237, 0.5);
+    }
+
+    .capture-btn:active { transform: translateY(0); }
+
+    .capture-btn .icon { font-size: 18px; }
+
+    .hint {
+      text-align: center;
+      font-size: 10px;
+      color: rgba(255,255,255,0.35);
+      margin-top: 10px;
+    }
+
+    .divider {
+      height: 1px;
+      background: #1f1f1f;
+      margin: 16px 0;
+    }
+
+    .no-key-warning {
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 11px;
+      color: #fca5a5;
+      margin-bottom: 14px;
+      display: none;
+    }
+
+    .no-key-warning.show { display: block; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="avatar">
+      <span>🤖</span>
+    </div>
+    <div class="header-text">
+      <h1><span class="status-dot"></span>Pixel AI</h1>
+      <p>Your Screen Assistant</p>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="api-section">
+      <label>Gemini API Key</label>
+      <div class="api-input-row">
+        <input type="password" id="apiKeyInput" placeholder="AIza..." />
+        <button class="save-btn" id="saveBtn">Save</button>
+      </div>
+      <span class="saved-badge" id="savedBadge">✓ Key saved!</span>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="no-key-warning" id="noKeyWarning">
+      ⚠️ Please enter your Gemini API key above first.
+    </div>
+
+    <button class="capture-btn" id="captureBtn">
+      <span class="icon">📸</span>
+      Capture & Analyze Screen
+    </button>
+
+    <p class="hint">Click then drag to select any area on screen</p>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

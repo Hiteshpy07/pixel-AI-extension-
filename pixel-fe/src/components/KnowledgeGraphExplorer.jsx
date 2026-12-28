@@ -29,7 +29,7 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
   const fetchGraph = async () => {
     setIsLoading(true);
     try {
-      const data = await apiFetch("http://localhost:5001/graph");
+      const data = await apiFetch("/graph");
       if (data && data.nodes) {
         setGraphData(data);
       }
@@ -50,7 +50,7 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
     setIsChainLoading(true);
 
     try {
-      const data = await apiFetch(`http://localhost:5001/graph/branch/${node.id}`);
+      const data = await apiFetch(`/graph/branch/${node.id}`);
       if (data && data.chain) {
         setBranchChain(data.chain || []);
       }
@@ -70,7 +70,7 @@ export default function KnowledgeGraphExplorer({ onSelectBranch }) {
     setIsBranchChatLoading(true);
 
     try {
-      const data = await apiFetch("http://localhost:5001/chat", {
+      const data = await apiFetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

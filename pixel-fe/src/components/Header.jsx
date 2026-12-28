@@ -56,7 +56,7 @@ export default function Header({ activeMode, setActiveMode, backendStatus }) {
           }`}
         >
           <Cpu className="w-3.5 h-3.5" />
-          EasyOCR (Local)
+          Indra OCR
         </button>
       </div>
 
@@ -65,7 +65,7 @@ export default function Header({ activeMode, setActiveMode, backendStatus }) {
         <div className="flex items-center gap-2 bg-zinc-900/80 px-3.5 py-1.5 rounded-xl border border-white/10 shadow-sm">
           <span className={`w-2 h-2 rounded-full ${backendStatus ? "bg-emerald-400 shadow-sm shadow-emerald-400 animate-pulse" : "bg-rose-500"}`} />
           <span className="text-zinc-300 font-mono text-[11px]">
-            {backendStatus ? "FastAPI :5001 Live" : "Backend Offline"}
+            {backendStatus ? "Backend Live" : "Backend Offline"}
           </span>
         </div>
       </div>

@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import SelectionOverlay from "../SelectionOverlay";
 import MascotAvatar from "./MascotAvatar";
 import GraphCanvas, { getGraphNodeColor } from "./GraphCanvas";
-import { apiFetch } from "../utils/api";
+import { apiFetch, getApiBaseUrl, setApiBaseUrl, DEFAULT_API_BASE_URL } from "../utils/api";
 import {
   Sparkles,
   Terminal,
@@ -31,7 +31,11 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
   const [isMinimized, setIsMinimized] = useState(false);
   const [activeTab, setActiveTab] = useState("analysis"); // "analysis" | "chat" | "graph"
   const [showOverlay, setShowOverlay] = useState(false);
-  const [backendStatus, setBackendStatus] = useState(false);
+  const [backendState, setBackendState] = useState("waking"); // "waking" | "online" | "offline"
+  const backendStatus = backendState === "online";
+  const [showApiConfig, setShowApiConfig] = useState(false);
+  const [apiUrlInput, setApiUrlInput] = useState("");
+  const [activeApiUrl, setActiveApiUrl] = useState(DEFAULT_API_BASE_URL);
 
   // ---------------------------------------------------------------------------
   // 2. Data & Memory State
@@ -75,20 +79,41 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
   const chatBottomRef = useRef(null);
   const popupRef = useRef(null);
 
-  // Health-check ping to FastAPI (http://localhost:5001/health)
-  useEffect(() => {
-    const checkHealth = async () => {
-      try {
-        const res = await apiFetch("http://localhost:5001/health");
-        setBackendStatus(!!res && (res.status === "online" || res.status === "ok"));
-      } catch (err) {
-        setBackendStatus(false);
+  // Load configured API URL & wake-on-intent health checks (avoids burning Render 750h/mo on closed tabs)
+  const checkHealth = async ({ allowWake = true } = {}) => {
+    try {
+      const currentUrl = await getApiBaseUrl();
+      setActiveApiUrl(currentUrl);
+      const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(currentUrl);
+      if (!isLocal && backendState !== "online" && allowWake) {
+        setBackendState("waking");
       }
-    };
-    checkHealth();
-    const interval = setInterval(checkHealth, 8000);
-    return () => clearInterval(interval);
+      const res = await apiFetch("/health", { timeoutMs: isLocal ? 6000 : 65000 });
+      const ok = !!res && (res.status === "online" || res.status === "ok");
+      setBackendState(ok ? "online" : "offline");
+      return ok;
+    } catch {
+      setBackendState("offline");
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    getApiBaseUrl().then((url) => {
+      setActiveApiUrl(url);
+      setApiUrlInput(url);
+    });
   }, []);
+
+  // Pre-warm backend when popup opens or snipping overlay starts; poll only while open
+  useEffect(() => {
+    if (!isOpen && !showOverlay) return;
+    checkHealth();
+    if (!isOpen) return;
+    const intervalMs = backendState === "online" ? 12000 : 5000;
+    const interval = setInterval(() => checkHealth({ allowWake: false }), intervalMs);
+    return () => clearInterval(interval);
+  }, [isOpen, showOverlay, backendState]);
 
   // Keyboard shortcut listener: Space + P to snip, Esc to close
   const keysPressed = useRef(new Set());
@@ -283,7 +308,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
     setChatMessages((prev) => [...prev, userCaptureMsg]);
 
     try {
-      const data = await apiFetch("http://localhost:5001/capture", {
+      const data = await apiFetch("/capture", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -292,6 +317,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
           parent_node_id: activeNodeId,
         }),
       });
+      setBackendState("online");
 
       // Record screen metadata from backend
       setScreenMetadata({
@@ -316,9 +342,12 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
       fetchGraph();
     } catch (error) {
       console.error("Capture error:", error);
-      const isConnectionRefused = error.message?.includes("Failed to fetch") || error.message?.includes("NetworkError");
+      const isConnectionRefused =
+        error.message?.includes("Failed to fetch") ||
+        error.message?.includes("NetworkError") ||
+        error.message?.includes("timed out");
       const errMsg = isConnectionRefused
-        ? "⚠️ Could not reach Pixel backend on port 5001.\n\nPlease start the server:\n`cd pixel-be && python main.py`"
+        ? `⚠️ Could not reach Pixel backend at \`${activeApiUrl}\`.\n\nIf using Render Free, it may be waking from sleep (~45s)—click the status badge to retry or switch to local.`
         : `⚠️ Error during analysis: ${error.message}`;
       setResultText(errMsg);
       setChatMessages((prev) => [
@@ -343,7 +372,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
     setActiveTab("chat");
 
     try {
-      const data = await apiFetch("http://localhost:5001/chat", {
+      const data = await apiFetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -351,6 +380,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
           parent_node_id: activeNodeId,
         }),
       });
+      setBackendState("online");
 
       // Chain the branch forward to the AI's reply node!
       if (data.ai_node_id) {
@@ -376,7 +406,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
   const fetchGraph = async () => {
     setIsGraphLoading(true);
     try {
-      const data = await apiFetch("http://localhost:5001/graph");
+      const data = await apiFetch("/graph");
       if (data && data.nodes) {
         setGraphData(data);
       }
@@ -389,7 +419,7 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
 
   const handleSelectBranch = async (nodeId) => {
     try {
-      const data = await apiFetch(`http://localhost:5001/graph/branch/${nodeId}`);
+      const data = await apiFetch(`/graph/branch/${nodeId}`);
       if (data && data.chain) {
         const chain = data.chain;
 
@@ -542,16 +572,36 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold text-white tracking-wide">PIXEL BRAIN</span>
-                    <span
-                      className={`inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-full font-mono font-medium border ${
-                        backendStatus
-                          ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                          : "bg-rose-500/10 text-rose-400 border-rose-500/20"
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowApiConfig((prev) => !prev);
+                      }}
+                      title={`Backend: ${activeApiUrl} (click to configure)`}
+                      className={`inline-flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-full font-mono font-medium border cursor-pointer transition-colors ${
+                        backendState === "online"
+                          ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20"
+                          : backendState === "waking"
+                          ? "bg-amber-500/10 text-amber-300 border-amber-500/25 hover:bg-amber-500/20"
+                          : "bg-rose-500/10 text-rose-400 border-rose-500/20 hover:bg-rose-500/20"
                       }`}
                     >
-                      <span className={`w-1.5 h-1.5 rounded-full ${backendStatus ? "bg-emerald-400 animate-pulse" : "bg-rose-400"}`} />
-                      {backendStatus ? "Live (5001)" : "Offline"}
-                    </span>
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          backendState === "online"
+                            ? "bg-emerald-400 animate-pulse"
+                            : backendState === "waking"
+                            ? "bg-amber-400 animate-ping"
+                            : "bg-rose-400"
+                        }`}
+                      />
+                      {backendState === "online"
+                        ? "Live"
+                        : backendState === "waking"
+                        ? "Waking..."
+                        : "Offline"}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -583,6 +633,51 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
                 </button>
               </div>
             </div>
+
+            {/* Optional Runtime Backend URL Switcher */}
+            {showApiConfig && (
+              <div className="px-3 py-2 bg-zinc-900/95 border-b border-white/10 flex flex-col gap-1.5 shrink-0">
+                <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                  <span>Backend URL (Cloud Render or Local)</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const resetUrl = await setApiBaseUrl("");
+                      setApiUrlInput(resetUrl);
+                      setActiveApiUrl(resetUrl);
+                      setShowApiConfig(false);
+                      checkHealth();
+                    }}
+                    className="text-purple-400 hover:text-purple-300 font-mono"
+                  >
+                    Reset Default
+                  </button>
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={apiUrlInput}
+                    onChange={(e) => setApiUrlInput(e.target.value)}
+                    placeholder={DEFAULT_API_BASE_URL}
+                    className="flex-1 text-[11px] font-mono bg-zinc-950 border border-white/10 rounded-lg px-2.5 py-1 text-white outline-none focus:border-purple-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const saved = await setApiBaseUrl(apiUrlInput);
+                      setApiUrlInput(saved);
+                      setActiveApiUrl(saved);
+                      setShowApiConfig(false);
+                      setBackendState("waking");
+                      checkHealth();
+                    }}
+                    className="bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-semibold px-2.5 py-1 rounded-lg"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Quick Snip Toolbar & Thumbnail */}
             <div className="p-3 bg-zinc-900/40 border-b border-white/5 flex flex-col gap-2 shrink-0">
@@ -997,9 +1092,19 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
               {/* Status Indicator Dot on Corner */}
               <div
                 className={`absolute top-1 right-1 w-2.5 h-2.5 rounded-full border-2 border-amber-200 z-10 ${
-                  backendStatus ? "bg-emerald-500 shadow-sm shadow-emerald-500" : "bg-rose-500"
+                  backendState === "online"
+                    ? "bg-emerald-500 shadow-sm shadow-emerald-500"
+                    : backendState === "waking"
+                    ? "bg-amber-400 animate-pulse"
+                    : "bg-rose-500"
                 }`}
-                title={backendStatus ? "Backend Connected (port 5001)" : "Backend Offline"}
+                title={
+                  backendState === "online"
+                    ? `Backend Connected (${activeApiUrl})`
+                    : backendState === "waking"
+                    ? `Waking Backend (${activeApiUrl})`
+                    : `Backend Offline (${activeApiUrl})`
+                }
               />
 
               <div className="absolute inset-0 bg-white/20 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none" />

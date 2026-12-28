@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: pixel-postgres
+    environment:
+      POSTGRES_USER: pixel
+      POSTGRES_PASSWORD: pixel_dev_password
+      POSTGRES_DB: pixel_v2
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pixel -d pixel_v2"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pixel-be:
+    build:
+      context: ./pixel-be
+      args:
+        # Use 'base' to simulate Render Free (512MB) or 'local' for full PyTorch/CLIP/EasyOCR
+        INSTALL_TARGET: ${INSTALL_TARGET:-base}
+    container_name: pixel-be
+    ports:
+      - "5001:5001"
+    env_file:
+      - ./pixel-be/.env
+    environment:
+      PORT: 5001
+      ENV: prod
+      # Defaults to local pgvector container; set LOCAL_DATABASE_URL to test Neon from Docker
+      DATABASE_URL: ${LOCAL_DATABASE_URL:-postgresql://pixel:pixel_dev_password@postgres:5432/pixel_v2}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-gemini}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-768}
+    volumes:
+      - temp_images:/app/temp_images
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Enforce Render Free's exact 512MB RAM cap locally:
+    mem_limit: 512m
+    memswap_limit: 512m
+
+  pixel-fe:
+    build:
+      context: ./pixel-fe
+    container_name: pixel-fe
+    ports:
+      - "5173:80"
+    depends_on:
+      - pixel-be
+
+volumes:
+  pgdata:
+  temp_images:

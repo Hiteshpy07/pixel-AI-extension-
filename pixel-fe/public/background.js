@@ -13,21 +13,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 async function handleApiRequest(url, options, sendResponse) {
-  try {
-    const res = await fetch(url, {
-      method: options?.method || 'GET',
-      headers: options?.headers || {},
-      body: options?.body,
-    });
-    const data = await res.json().catch(() => null);
-    sendResponse({
-      ok: res.ok,
-      status: res.status,
-      data: data,
-      error: res.ok ? null : (data?.detail || `Server returned ${res.status}`),
-    });
-  } catch (err) {
-    sendResponse({ ok: false, status: 0, error: err.message });
+  const timeoutMs = options?.timeoutMs || 65000;
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(url, {
+        method: options?.method || 'GET',
+        headers: options?.headers || {},
+        body: options?.body,
+        signal: controller.signal,
+      });
+
+      // Retry once after 3s if Render's proxy returns transient 502/503 during cold boot
+      if ((res.status === 502 || res.status === 503) && attempt < maxAttempts) {
+        clearTimeout(timer);
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+
+      const data = await res.json().catch(() => null);
+      sendResponse({
+        ok: res.ok,
+        status: res.status,
+        data: data,
+        error: res.ok ? null : (data?.detail || `Server returned ${res.status}`),
+      });
+      return;
+    } catch (err) {
+      if (attempt < maxAttempts && err.name !== 'AbortError') {
+        clearTimeout(timer);
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      const message =
+        err.name === 'AbortError'
+          ? `Request timed out after ${Math.round(timeoutMs / 1000)}s`
+          : err.message;
+      sendResponse({ ok: false, status: 0, error: message });
+      return;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

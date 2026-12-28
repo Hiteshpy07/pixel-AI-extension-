@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { apiFetch } from "../utils/api";
 import { MessageSquare, Send, X, Bot, User, Sparkles } from "lucide-react";
 
 export default function ChatDrawer({ messages, setMessages, analysis, isChatLoading, setIsChatLoading, onClose }) {
@@ -22,14 +23,13 @@ export default function ChatDrawer({ messages, setMessages, analysis, isChatLoad
     try {
       const history = updatedMessages.slice(1, -1);
 
-      const response = await fetch("http://localhost:5001/chat", {
+      const data = await apiFetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ history, message: userMessage, analysis }),
       });
 
-      const data = await response.json();
-      setMessages((prev) => [...prev, { role: "model", text: data.text }]);
+      setMessages((prev) => [...prev, { role: "model", text: data.reply || data.text }]);
     } catch (error) {
       setMessages((prev) => [...prev, { role: "model", text: "Sorry, I couldn't connect to the backend server." }]);
     } finally {
