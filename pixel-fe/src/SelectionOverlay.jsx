@@ -125,21 +125,29 @@ export default function SelectionOverlay({ onCaptured, onImageReady, onCaptureEr
       chrome.runtime &&
       chrome.runtime.sendMessage
     ) {
-      chrome.runtime.sendMessage(
-        { type: "CAPTURE_TAB", cropData },
-        async (response) => {
-          const runtimeErr = chrome.runtime.lastError;
-          if (!runtimeErr && response && response.success && response.base64) {
-            if (onImageReady) onImageReady(response.base64);
-            onCaptured();
-          } else {
-            const errReason = runtimeErr?.message || response?.error || "Tab capture failed";
-            console.warn("Extension CAPTURE_TAB fallback:", errReason);
-            // Fallback to DisplayMedia if background capture failed
-            await captureViaDisplayMedia(cropData);
+      try {
+        chrome.runtime.sendMessage(
+          { type: "CAPTURE_TAB", cropData },
+          (response) => {
+            const runtimeErr = chrome.runtime.lastError;
+            if (!runtimeErr && response && response.success && response.base64) {
+              if (onImageReady) onImageReady(response.base64);
+              onCaptured();
+            } else {
+              const errReason = runtimeErr?.message || response?.error || "Tab capture failed";
+              console.warn("Extension CAPTURE_TAB error:", errReason);
+              onCaptureError?.(
+                `${errReason}. If you just reloaded the extension, refresh this tab once.`
+              );
+              onCaptured();
+            }
           }
-        }
-      );
+        );
+      } catch (err) {
+        console.warn("Extension sendMessage failed:", err);
+        onCaptureError?.("Extension context was reloaded — please refresh this tab once and try again.");
+        onCaptured();
+      }
       return;
     }
 

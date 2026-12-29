@@ -63,7 +63,7 @@ async function handleApiRequest(url, options, sendResponse) {
 
 async function blobToBase64(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  const chunkSize = 0x8000;
+  const chunkSize = 0x4000;
   let binary = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));

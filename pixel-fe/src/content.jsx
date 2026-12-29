@@ -8,10 +8,19 @@ import ReactDOM from "react-dom/client";
 import FloatingPixelAssistant from "./components/FloatingPixelAssistant";
 import cssText from "./index.css?inline";
 
+let isCurrentWorldMounted = false;
+
 function initPixelExtension() {
-  // Prevent duplicate mounts on SPAs or navigation
-  if (document.getElementById("pixel-assistant-host-root")) {
+  const existingHost = document.getElementById("pixel-assistant-host-root");
+
+  // Already mounted by this active extension instance
+  if (isCurrentWorldMounted && existingHost) {
     return;
+  }
+
+  // Remove stale host left behind by a previous extension reload
+  if (existingHost) {
+    existingHost.remove();
   }
 
   // Ensure DOM container exists
@@ -38,15 +47,24 @@ function initPixelExtension() {
   style.textContent = cssText;
   shadow.appendChild(style);
 
-  // 4. Create Mount Container
+  // 4. Create Mount Container & isolate keyboard/scroll events from host page (e.g. YouTube)
   const mountPoint = document.createElement("div");
   mountPoint.id = "pixel-mount-point";
   mountPoint.style.pointerEvents = "auto";
+
+  const isolateFromHostPage = (e) => {
+    e.stopPropagation();
+  };
+  ["keydown", "keyup", "keypress", "input", "wheel"].forEach((evt) => {
+    mountPoint.addEventListener(evt, isolateFromHostPage);
+  });
+
   shadow.appendChild(mountPoint);
 
   // 5. Mount React Application
   const root = ReactDOM.createRoot(mountPoint);
   root.render(<FloatingPixelAssistant isExtension={true} />);
+  isCurrentWorldMounted = true;
 }
 
 // Initialize when DOM is ready
@@ -65,6 +83,7 @@ window.addEventListener("popstate", () => {
 if (typeof MutationObserver !== "undefined") {
   const observer = new MutationObserver(() => {
     if (!document.getElementById("pixel-assistant-host-root")) {
+      isCurrentWorldMounted = false;
       initPixelExtension();
     }
   });
