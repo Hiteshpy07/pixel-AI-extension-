@@ -420,15 +420,30 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
     try {
       const data = await apiFetch(`/graph/branch/${nodeId}`);
       if (data && data.chain) {
-        const reconstructedMessages = data.chain
-          .filter((n) => n.type === "chat_message")
-          .map((n) => ({
-            role: n.title.startsWith("User:") ? "user" : "model",
-            text: n.content,
-          }));
+        const reconstructedMessages = [];
+
+        data.chain.forEach((n) => {
+          if (n.type === "screen") {
+            const proj = n.meta?.project || "Saved Screen";
+            const snippet = n.meta?.full_code || n.content || "";
+            reconstructedMessages.push({
+              role: "model",
+              text: snippet
+                ? `**Loaded Screen Context (${proj})**\n\`\`\`\n${snippet.slice(0, 400)}\n\`\`\``
+                : `**Loaded Screen Context (${proj})**`,
+              timestamp: n.created_at ? n.created_at * 1000 : Date.now(),
+            });
+          } else if (n.type === "chat_message") {
+            reconstructedMessages.push({
+              role: n.title.startsWith("User:") ? "user" : "model",
+              text: n.content,
+              timestamp: n.created_at ? n.created_at * 1000 : Date.now(),
+            });
+          }
+        });
 
         setChatMessages(reconstructedMessages);
-        setActiveNodeId(nodeId);
+        setActiveNodeId(data.leaf_node_id || nodeId);
         setActiveTab("chat");
       }
     } catch (e) {
