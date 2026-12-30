@@ -428,6 +428,82 @@ class GraphStore:
         chain.reverse()
         return chain
 
+    def get_branch_thread(self, node_id: str) -> List[GraphNode]:
+        """
+        Loads the full stored conversation thread for UI viewing:
+        1. Climbs up from node_id to root (via get_branch_history).
+        2. If node_id is a 'screen' or 'User:' node with stored chat replies below it,
+           walks down the latest chat_message continuation so stored Q&A pairs load together.
+        """
+        chain = self.get_branch_history(node_id)
+        if not chain:
+            return []
+
+        seen = {n.id for n in chain}
+        curr_id = node_id
+
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    for _ in range(100):
+                        cur.execute(
+                            """
+                            SELECT id, parent_id, node_type, title, content, meta, created_at
+                            FROM nodes
+                            WHERE parent_id = %s AND node_type = 'chat_message'
+                            ORDER BY created_at DESC
+                            LIMIT 1
+                            """,
+                            (curr_id,),
+                        )
+                        row = cur.fetchone()
+                        if not row or row["id"] in seen:
+                            break
+                        seen.add(row["id"])
+                        chain.append(
+                            GraphNode(
+                                id=row["id"],
+                                parent_id=row["parent_id"],
+                                node_type=row["node_type"],
+                                title=row["title"],
+                                content=row["content"] or "",
+                                meta=row["meta"] if isinstance(row["meta"], dict) else json.loads(row["meta"] or "{}"),
+                                created_at=row["created_at"],
+                            )
+                        )
+                        curr_id = row["id"]
+            return chain
+
+        with self._get_sqlite_conn() as conn:
+            cursor = conn.cursor()
+            for _ in range(100):
+                cursor.execute(
+                    """
+                    SELECT * FROM nodes
+                    WHERE parent_id = ? AND node_type = 'chat_message'
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (curr_id,),
+                )
+                row = cursor.fetchone()
+                if not row or row["id"] in seen:
+                    break
+                seen.add(row["id"])
+                chain.append(
+                    GraphNode(
+                        id=row["id"],
+                        parent_id=row["parent_id"],
+                        node_type=row["node_type"],
+                        title=row["title"],
+                        content=row["content"] or "",
+                        meta=json.loads(row["meta_json"] or "{}"),
+                        created_at=row["created_at"],
+                    )
+                )
+                curr_id = row["id"]
+        return chain
+
     def get_graph_data(self) -> Dict[str, Any]:
         """Outputs graph in { 'nodes': [...], 'links': [...] } format for frontend."""
         type_size = {

@@ -564,13 +564,15 @@ def get_graph():
 @app.get("/graph/branch/{node_id}")
 def get_branch_history(node_id: str):
     """
-    Returns the linear conversation chain leading up to this node.
-    Used when the user clicks a bubble to load that exact past chat branch!
+    Returns the stored conversation thread for this node (ancestors + stored reply chain).
+    Used when the user clicks a bubble to load that exact past chat branch without re-querying.
     """
     try:
-        chain = graph_store.get_branch_history(node_id)
+        chain = graph_store.get_branch_thread(node_id)
+        leaf_node_id = chain[-1].id if chain else node_id
         return {
             "node_id": node_id,
+            "leaf_node_id": leaf_node_id,
             "chain": [
                 {
                     "id": n.id,
