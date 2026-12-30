@@ -2,7 +2,7 @@ import os
 import base64
 import warnings
 from typing import List, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -260,7 +260,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -326,63 +326,91 @@ class CaptureRequest(BaseModel):
     project_name: Optional[str] = None           # Optional project name override
     parent_node_id: Optional[str] = None         # Optional branch parent
     prompt_id: Optional[str] = None              # Optional folder/node ID for saved assets
+    page_title: Optional[str] = None             # Browser tab title (avoids tab_bar OCR pass)
+    page_url: Optional[str] = None               # Browser hostname (avoids tab_bar OCR pass)
 
 
+def _derive_project_from_context(
+    project_name: Optional[str],
+    page_title: Optional[str],
+    page_url: Optional[str],
+    detected_tabs: List[str],
+) -> str:
+    if project_name and project_name.strip():
+        return project_name.strip()
+    if page_title and page_title.strip():
+        cleaned = page_title.split(" - ")[0].split(" | ")[0].strip()
+        if cleaned:
+            return cleaned[:40]
+    if page_url and page_url.strip():
+        return page_url.strip()[:40]
+    for t in detected_tabs:
+        if any(k in t.lower() for k in ["github", "localhost", "pixel", "vscode", "stripe"]):
+            return t.split("-")[0].strip()
+    return "General Workspace"
 
 
-@app.get('/')
-@app.get('/health')
+@app.get("/")
+@app.get("/health")
 def root():
-    'Health check route for frontend and extension'
+    """DB-free health check route for frontend and Render."""
     return {
         "status": "online",
         "app": "Pixel AI Brain",
-        "version": "2.0.0"
+        "version": "2.0.0",
     }
 
 
 @app.post("/capture")
-def capture_screen(req: CaptureRequest):
+def capture_screen(req: CaptureRequest, background_tasks: BackgroundTasks):
     """
-    Captures screen, bisects tabs, runs OCR, extracts diagrams, redacts secrets,
-    indexes into SQLite graph & vector memory, and answers initial prompt.
+    Captures screen, runs viewport OCR, extracts diagrams, redacts secrets,
+    persists graph nodes atomically, answers prompt immediately, and offloads
+    vector indexing to FastAPI BackgroundTasks to cut response latency.
     """
     try:
         capture_prompt_id = req.prompt_id or f"node_{uuid.uuid4().hex[:8]}"
-        pil_image = screenshot(req.image)
-        split_data = splitnsave(pil_image, prompt_id=capture_prompt_id)
+        has_browser_context = bool(req.project_name or req.page_title or req.page_url)
 
-        # Taking parts of the split image
-        tab_file = split_data['tab_bar_file']
-        viewport_file = split_data['viewport_file']
+        pil_image = screenshot(req.image)
+        split_data = splitnsave(
+            pil_image,
+            prompt_id=capture_prompt_id,
+            skip_tab_bar=has_browser_context,
+        )
+
+        tab_file = split_data["tab_bar_file"]
+        viewport_file = split_data["viewport_file"]
         diagram_crops = split_data["diagram_crops"]
 
-        # Processing tabs context
-        raw_tabs = ocr_img(tab_file)
-        detected_tabs = [line.strip() for line in raw_tabs.split("\n") if len(line.strip()) > 2]
-        active_project = req.project_name or "General Workspace"
-        for t in detected_tabs:
-            if any(k in t.lower() for k in ["github", "localhost", "pixel", "vscode", "stripe"]):
-                active_project = t.split("-")[0].strip()
-                break
+        # Skip tab_bar OCR pass when browser context (page_title / page_url) is provided
+        detected_tabs: List[str] = []
+        if has_browser_context:
+            if req.page_title:
+                detected_tabs.append(req.page_title.strip())
+            if req.page_url:
+                detected_tabs.append(req.page_url.strip())
+        elif tab_file:
+            raw_tabs = ocr_img(tab_file)
+            detected_tabs = [line.strip() for line in raw_tabs.split("\n") if len(line.strip()) > 2]
 
-        # Processing viewport code
+        active_project = _derive_project_from_context(
+            req.project_name, req.page_title, req.page_url, detected_tabs
+        )
+
+        # Single OCR pass on viewport + local secret redaction before Gemini
         raw_code = ocr_img(viewport_file)
         safe_code = redact_info(raw_code)
 
-        # Saving data to SQLite graph memory
+        # Single-transaction Postgres write for project + screen + edges
         proj_id = f"proj_{active_project.lower().replace(' ', '_')}"
-        proj_node = graph_store.add_node(
-            node_type="project",
-            title=f"Project: {active_project}",
-            node_id=proj_id
-        )
-        screen_node = graph_store.add_node(
-            node_id=split_data["prompt_id"],
-            node_type="screen",
-            title=f"Screen: {active_project} ({len(diagram_crops)} diagrams)",
-            content=safe_code[:300] if safe_code else "No code extracted",
-            parent_id=req.parent_node_id or proj_node.id,
+        screen_node = graph_store.add_screen_with_project(
+            proj_id=proj_id,
+            proj_title=f"Project: {active_project}",
+            screen_id=split_data["prompt_id"],
+            screen_title=f"Screen: {active_project} ({len(diagram_crops)} diagrams)",
+            screen_content=safe_code[:300] if safe_code else "No code extracted",
+            parent_id=req.parent_node_id,
             meta={
                 "tabs": detected_tabs,
                 "project": active_project,
@@ -397,20 +425,11 @@ def capture_screen(req: CaptureRequest):
                     }
                     for c in diagram_crops
                 ],
-                "full_code": safe_code
-            }
-        )
-        graph_store.add_edge(screen_node.id, proj_node.id, "belongs_to_project")
-
-        # Vectorizing data
-        vector_store.index_screen(
-            screen_id=screen_node.id,
-            project_name=active_project,
-            code_text=safe_code,
-            diagram_crops=diagram_crops
+                "full_code": safe_code,
+            },
         )
 
-        # Optional prompt to Gemini
+        # Call Gemini immediately without waiting on slow embedding calls
         ai_reply = None
         if req.prompt:
             contents = [
@@ -420,7 +439,6 @@ def capture_screen(req: CaptureRequest):
                 f"User Question: {req.prompt}\n\n"
                 f"Extracted Code:\n```\n{safe_code}\n```"
             ]
-            # Attach cropped diagrams
             for crop in diagram_crops:
                 crop_path = crop.get("file_path")
                 if crop_path and os.path.exists(crop_path):
@@ -429,32 +447,32 @@ def capture_screen(req: CaptureRequest):
 
             resp = client.models.generate_content(
                 model="gemini-2.5-flash",
-                contents=contents
+                contents=contents,
             )
             ai_reply = resp.text
 
-            # Record question & answer as nodes in the graph!
-            user_node = graph_store.add_node(
-                node_type="chat_message",
-                title=f"User: {req.prompt[:30]}...",
-                content=req.prompt,
-                parent_id=screen_node.id
-            )
-            graph_store.add_node(
-                node_type="chat_message",
-                title=f"AI: {ai_reply[:30]}...",
-                content=ai_reply,
-                parent_id=user_node.id
+            graph_store.add_chat_exchange(
+                user_prompt=req.prompt,
+                ai_reply=ai_reply,
+                parent_id=screen_node.id,
             )
 
-        # Return summary back to the extension/frontend
+        # Offload gemini-embedding-2 + pgvector inserts to BackgroundTasks
+        background_tasks.add_task(
+            vector_store.index_screen,
+            screen_id=screen_node.id,
+            project_name=active_project,
+            code_text=safe_code,
+            diagram_crops=diagram_crops,
+        )
+
         return {
             "status": "success",
             "screen_node_id": screen_node.id,
             "project": active_project,
             "detected_tabs": detected_tabs,
             "diagrams_found": len(diagram_crops),
-            "ai_response": ai_reply
+            "ai_response": ai_reply,
         }
     except Exception as e:
         print(f"CAPTURE ERROR: {e}")
@@ -512,18 +530,11 @@ def chat_endpoint(req: ChatRequest):
         )
         ai_reply = response.text
 
-        # Storing the question and reply as graph nodes
-        user_node = graph_store.add_node(
-            node_type="chat_message",
-            title=f"User: {req.message[:30]}...",
-            content=req.message,
-            parent_id=req.parent_node_id
-        )
-        ai_node = graph_store.add_node(
-            node_type="chat_message",
-            title=f"AI: {ai_reply[:30]}...",
-            content=ai_reply,
-            parent_id=user_node.id
+        # Storing the question and reply as graph nodes in 1 transaction
+        user_node, ai_node = graph_store.add_chat_exchange(
+            user_prompt=req.message,
+            ai_reply=ai_reply,
+            parent_id=req.parent_node_id,
         )
         return {
             "status": "success",

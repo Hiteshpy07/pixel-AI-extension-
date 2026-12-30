@@ -19,12 +19,13 @@ def splitnsave(
     output_dir: str = "temp_images",
     tab_height: int = 70,
     prompt_id: Optional[str] = None,
+    skip_tab_bar: bool = False,
 ) -> Dict[str, Any]:
     """
-    Splits a screenshot into tab_bar and viewport, extracts diagram regions via OpenCV,
-    and saves all outputs under a modular prompt folder:
+    Splits a screenshot into tab_bar and viewport (unless skip_tab_bar=True),
+    extracts diagram regions via OpenCV, and saves all outputs under:
       <output_dir>/<prompt_id>/
-        ├── tab_bar.png
+        ├── tab_bar.png (optional)
         ├── viewport.png
         └── crops/
             ├── diagram_1.png
@@ -41,7 +42,7 @@ def splitnsave(
     width, height = image.size
     print(f"📐 Original screenshot dimensions: {width}x{height}")
 
-    if height > tab_height * 2:
+    if not skip_tab_bar and height > tab_height * 2:
         tab_bar_img = image.crop((0, 0, width, tab_height))
         viewport_img = image.crop((0, tab_height, width, height))
     else:

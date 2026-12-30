@@ -207,6 +207,156 @@ class GraphStore:
             conn.commit()
         return edge
 
+    def add_screen_with_project(
+        self,
+        proj_id: str,
+        proj_title: str,
+        screen_id: str,
+        screen_title: str,
+        screen_content: str,
+        parent_id: Optional[str] = None,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> GraphNode:
+        """
+        Atomically inserts/updates project node, screen node, and belongs_to_project edge
+        in a single DB transaction (1 Neon round-trip instead of 3).
+        """
+        now = time.time()
+        meta = meta or {}
+        effective_parent = parent_id or proj_id
+        screen_node = GraphNode(
+            id=screen_id,
+            parent_id=effective_parent,
+            node_type="screen",
+            title=screen_title,
+            content=screen_content,
+            meta=meta,
+            created_at=now,
+        )
+
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO nodes (id, parent_id, node_type, title, content, meta, created_at)
+                        VALUES (%s, NULL, 'project', %s, '', '{}'::jsonb, %s)
+                        ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title
+                        """,
+                        (proj_id, proj_title, now),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO nodes (id, parent_id, node_type, title, content, meta, created_at)
+                        VALUES (%s, %s, 'screen', %s, %s, %s::jsonb, %s)
+                        ON CONFLICT (id) DO UPDATE SET
+                            title = EXCLUDED.title,
+                            content = EXCLUDED.content,
+                            meta = EXCLUDED.meta
+                        """,
+                        (screen_id, effective_parent, screen_title, screen_content, json.dumps(meta), now),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO edges (id, source_id, target_id, relation, weight)
+                        VALUES (%s, %s, %s, 'branch_from', 1.0)
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (f"edge_{uuid.uuid4().hex[:8]}", screen_id, effective_parent),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO edges (id, source_id, target_id, relation, weight)
+                        VALUES (%s, %s, %s, 'belongs_to_project', 1.0)
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (f"edge_{uuid.uuid4().hex[:8]}", screen_id, proj_id),
+                    )
+                conn.commit()
+            return screen_node
+
+        self.add_node(node_type="project", title=proj_title, node_id=proj_id)
+        node = self.add_node(
+            node_id=screen_id,
+            node_type="screen",
+            title=screen_title,
+            content=screen_content,
+            parent_id=effective_parent,
+            meta=meta,
+        )
+        self.add_edge(node.id, proj_id, "belongs_to_project")
+        return node
+
+    def add_chat_exchange(
+        self,
+        user_prompt: str,
+        ai_reply: str,
+        parent_id: Optional[str] = None,
+    ) -> tuple[GraphNode, GraphNode]:
+        """Atomically insert user + AI chat nodes and edges in a single DB transaction."""
+        now = time.time()
+        user_id = f"node_{uuid.uuid4().hex[:8]}"
+        ai_id = f"node_{uuid.uuid4().hex[:8]}"
+        user_title = f"User: {user_prompt[:30]}..."
+        ai_title = f"AI: {ai_reply[:30]}..."
+
+        user_node = GraphNode(
+            id=user_id,
+            parent_id=parent_id,
+            node_type="chat_message",
+            title=user_title,
+            content=user_prompt,
+            meta={},
+            created_at=now,
+        )
+        ai_node = GraphNode(
+            id=ai_id,
+            parent_id=user_id,
+            node_type="chat_message",
+            title=ai_title,
+            content=ai_reply,
+            meta={},
+            created_at=now + 0.001,
+        )
+
+        if self.use_postgres:
+            with get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO nodes (id, parent_id, node_type, title, content, meta, created_at)
+                        VALUES (%s, %s, 'chat_message', %s, %s, '{}'::jsonb, %s),
+                               (%s, %s, 'chat_message', %s, %s, '{}'::jsonb, %s)
+                        """,
+                        (
+                            user_id, parent_id, user_title, user_prompt, now,
+                            ai_id, user_id, ai_title, ai_reply, now + 0.001,
+                        ),
+                    )
+                    if parent_id:
+                        cur.execute(
+                            """
+                            INSERT INTO edges (id, source_id, target_id, relation, weight)
+                            VALUES (%s, %s, %s, 'branch_from', 1.0)
+                            ON CONFLICT (id) DO NOTHING
+                            """,
+                            (f"edge_{uuid.uuid4().hex[:8]}", user_id, parent_id),
+                        )
+                    cur.execute(
+                        """
+                        INSERT INTO edges (id, source_id, target_id, relation, weight)
+                        VALUES (%s, %s, %s, 'branch_from', 1.0)
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (f"edge_{uuid.uuid4().hex[:8]}", ai_id, user_id),
+                    )
+                conn.commit()
+            return user_node, ai_node
+
+        user_node = self.add_node(node_type="chat_message", title=user_title, content=user_prompt, parent_id=parent_id)
+        ai_node = self.add_node(node_type="chat_message", title=ai_title, content=ai_reply, parent_id=user_node.id)
+        return user_node, ai_node
+
     def get_branch_history(self, node_id: str) -> List[GraphNode]:
         """
         Climbs from node_id up to the root ancestor in a single round-trip
