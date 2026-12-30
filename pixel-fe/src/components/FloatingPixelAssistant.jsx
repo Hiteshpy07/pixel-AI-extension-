@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import SelectionOverlay from "../SelectionOverlay";
 import MascotAvatar from "./MascotAvatar";
 import GraphCanvas, { getGraphNodeColor } from "./GraphCanvas";
+import { renderMarkdown } from "../utils/markdown";
 import {
   apiFetch,
   getApiBaseUrl,
@@ -10,7 +11,6 @@ import {
 } from "../utils/api";
 import {
   Sparkles,
-  Terminal,
   Camera,
   MessageSquare,
   Send,
@@ -468,58 +468,16 @@ export default function FloatingPixelAssistant({ isExtension = false }) {
     e.stopPropagation();
   };
 
-  // Markdown code renderer
-  const renderFormattedMarkdown = (content) => {
-    if (!content) return null;
-    const parts = content.split(/(```[\s\S]*?```)/g);
-
-    return parts.map((part, index) => {
-      if (part.startsWith("```") && part.endsWith("```")) {
-        const codeLines = part.slice(3, -3).trim().split("\n");
-        const language = codeLines[0].trim();
-        const isLang = /^[a-zA-Z0-9_-]+$/.test(language);
-        const code = (isLang ? codeLines.slice(1) : codeLines).join("\n");
-
-        return (
-          <div
-            key={index}
-            className="my-2 rounded-xl overflow-hidden border border-white/10 bg-zinc-950 font-mono text-xs"
-          >
-            <div className="flex items-center justify-between px-3 py-1 bg-zinc-900 border-b border-white/5 text-[10.5px] text-zinc-400">
-              <div className="flex items-center gap-1.5 font-sans">
-                <Terminal className="w-3 h-3 text-purple-400" />
-                <span>{language || "code"}</span>
-              </div>
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(code);
-                  setCopiedCodeIndex(index);
-                  setTimeout(() => setCopiedCodeIndex(null), 2000);
-                }}
-                className="flex items-center gap-1 text-zinc-400 hover:text-white transition-colors py-0.5 px-1.5 rounded hover:bg-white/5"
-              >
-                {copiedCodeIndex === index ? (
-                  <Check className="w-3 h-3 text-emerald-400" />
-                ) : (
-                  <Copy className="w-3 h-3" />
-                )}
-                <span>{copiedCodeIndex === index ? "Copied" : "Copy"}</span>
-              </button>
-            </div>
-            <pre className="p-2.5 text-[11px] leading-relaxed text-purple-200/90 overflow-x-auto whitespace-pre font-mono">
-              <code>{code}</code>
-            </pre>
-          </div>
-        );
-      }
-
-      return (
-        <div key={index} className="whitespace-pre-wrap leading-relaxed text-zinc-200 text-xs my-0.5 font-sans">
-          {part}
-        </div>
-      );
+  // Markdown renderer (headings, lists, bold, inline code, code blocks)
+  const renderFormattedMarkdown = (content) =>
+    renderMarkdown(content, {
+      copiedCodeIndex,
+      onCopyCode: (code, idx) => {
+        navigator.clipboard.writeText(code);
+        setCopiedCodeIndex(idx);
+        setTimeout(() => setCopiedCodeIndex(null), 2000);
+      },
     });
-  };
 
   return (
     <>

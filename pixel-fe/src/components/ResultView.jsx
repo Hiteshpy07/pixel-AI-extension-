@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import { Copy, Check, Terminal, Sparkles, MessageSquare } from "lucide-react";
+import { Copy, Check, Sparkles, MessageSquare } from "lucide-react";
+import { renderMarkdown } from "../utils/markdown";
 
 export default function ResultView({ resultText, isStreaming, onFollowUp, activeMode }) {
   const [copied, setCopied] = useState(false);
+  const [copiedCodeIndex, setCopiedCodeIndex] = useState(null);
 
   const handleCopy = () => {
     if (!resultText) return;
@@ -18,51 +20,15 @@ export default function ResultView({ resultText, isStreaming, onFollowUp, active
     { label: "📝 Summarize Step-by-Step", prompt: "Give me a concise 3-bullet-point summary of what is happening here." },
   ];
 
-  const renderFormattedContent = (content) => {
-    if (!content) return null;
-
-    const parts = content.split(/(```[\s\S]*?```)/g);
-
-    return parts.map((part, index) => {
-      if (part.startsWith("```") && part.endsWith("```")) {
-        const codeLines = part.slice(3, -3).trim().split("\n");
-        const language = codeLines[0].trim();
-        const isLang = /^[a-zA-Z0-9_-]+$/.test(language);
-        const code = (isLang ? codeLines.slice(1) : codeLines).join("\n");
-
-        return (
-          <div key={index} className="my-3 rounded-xl overflow-hidden border border-white/10 bg-zinc-950/90 shadow-lg">
-            <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-white/5 text-[11px] text-zinc-400 font-mono">
-              <div className="flex items-center gap-1.5">
-                <Terminal className="w-3.5 h-3.5 text-purple-400" />
-                <span>{language || "code"}</span>
-              </div>
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(code);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2000);
-                }}
-                className="flex items-center gap-1 text-zinc-400 hover:text-white transition-colors"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? "Copied!" : "Copy"}</span>
-              </button>
-            </div>
-            <pre className="p-4 text-xs font-mono text-purple-200/90 overflow-x-auto leading-relaxed">
-              <code>{code}</code>
-            </pre>
-          </div>
-        );
-      }
-
-      return (
-        <div key={index} className="whitespace-pre-wrap leading-relaxed text-zinc-200 text-xs my-1">
-          {part}
-        </div>
-      );
+  const renderFormattedContent = (content) =>
+    renderMarkdown(content, {
+      copiedCodeIndex,
+      onCopyCode: (code, idx) => {
+        navigator.clipboard.writeText(code);
+        setCopiedCodeIndex(idx);
+        setTimeout(() => setCopiedCodeIndex(null), 2000);
+      },
     });
-  };
 
   return (
     <div className="w-full flex flex-col gap-4">
